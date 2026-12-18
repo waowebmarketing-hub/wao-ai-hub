@@ -269,7 +269,7 @@ async function ejecutar(env, quien, nombre, a) {
         if (t.estado !== EN_ANALISIS) return fallo('La tarea no esta EN ANALISIS.');
         if (t.turno_de !== quien) return fallo(`No es tu turno: el turno es de ${t.turno_de}.`);
         if (t.version !== previa.version) return fallo('La tarea cambio mientras se pasaba el turno; reintenta.');
-        return fallo(`No es tu turno: el turno es de ${t.turno_de}.`);
+        return fallo('No se pudo pasar el turno; reintenta.');
       }
       return ok(`Turno de ${a.tarea_id} pasado a ${a.siguiente}.`);
     }
