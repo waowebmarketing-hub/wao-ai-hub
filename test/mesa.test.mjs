@@ -198,6 +198,37 @@ await t('carrera: dos marcar_termine a la vez, solo uno pasa el turno', async ()
   assert.equal(otra.isError, true);
   assert.equal(env.DB.db.prepare("SELECT COUNT(*) c FROM entradas WHERE tipo='termine'").get().c, 1);
 });
+await t('entrelazado: escribir entre la lectura y el batch de marcar_termine no pierde el historial', async () => {
+  const { env } = nuevo();
+  // Una escritura de Gemini entra justo despues del SELECT previa de marcar_termine y antes
+  // de su batch: sube la version de la tarea. Sin la guarda de version, el turno pasaba
+  // perdiendo la entrada 'termine' y la subida de meta, respondiendo ok (hallazgo N1).
+  const batchOriginal = env.DB.batch.bind(env.DB);
+  let entrelazado = false;
+  env.DB.batch = async (list) => {
+    if (!entrelazado) {
+      entrelazado = true;
+      await tool(env, K.KEY_GEMINI, 'escribir_mi_seccion', { tarea_id: 'HUB-0005', texto: 'mientras tanto' });
+    }
+    return batchOriginal(list);
+  };
+  const r = await tool(env, K.KEY_CLAUDE, 'marcar_termine', { tarea_id: 'HUB-0005', siguiente: 'Rumi' });
+  env.DB.batch = batchOriginal;
+  assert.equal(r.isError, true);
+  assert.match(texto(r), /cambio mientras se pasaba el turno; reintenta/);
+  // El turno no paso, no hay entrada 'termine' y solo subio la version de la escritura.
+  assert.equal(env.DB.db.prepare("SELECT turno_de FROM tareas WHERE id='HUB-0005'").get().turno_de, 'Claude');
+  assert.equal(env.DB.db.prepare("SELECT COUNT(*) c FROM entradas WHERE tipo='termine'").get().c, 0);
+  assert.equal(env.DB.db.prepare("SELECT COUNT(*) c FROM entradas WHERE tipo='seccion'").get().c, 1);
+  assert.equal(env.DB.db.prepare("SELECT version v FROM tareas WHERE id='HUB-0005'").get().v, 1);
+  assert.equal(env.DB.db.prepare("SELECT valor v FROM meta WHERE clave='version'").get().v, 1);
+  // Al reintentar, el turno pasa con su entrada y su subida de meta.
+  assert.match(texto(await tool(env, K.KEY_CLAUDE, 'marcar_termine', { tarea_id: 'HUB-0005', siguiente: 'Rumi' })), /pasado a Rumi/);
+  assert.equal(env.DB.db.prepare("SELECT turno_de FROM tareas WHERE id='HUB-0005'").get().turno_de, 'Rumi');
+  assert.equal(env.DB.db.prepare("SELECT COUNT(*) c FROM entradas WHERE tipo='termine'").get().c, 1);
+  assert.equal(env.DB.db.prepare("SELECT version v FROM tareas WHERE id='HUB-0005'").get().v, 2);
+  assert.equal(env.DB.db.prepare("SELECT valor v FROM meta WHERE clave='version'").get().v, 2);
+});
 await t('idempotencia: la misma llave no duplica, ni en secuencia ni a la vez', async () => {
   const { env } = nuevo();
   const args = { tarea_id: 'HUB-0005', texto: 'una sola vez', idempotency_key: 'intento-1' };

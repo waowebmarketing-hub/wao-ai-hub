@@ -242,14 +242,17 @@ async function ejecutar(env, quien, nombre, a) {
       const ahora = new Date().toISOString();
       const texto = `${quien} termino su parte; el turno pasa a ${a.siguiente}.\nFirmado: ${quien} (${ahora.slice(0, 10)})`;
       // Todo en un batch atomico y condicional: el turno solo pasa si sigue siendo de quien
-      // llama en ese instante, y la entrada de historial solo entra si ese paso ocurrio (la
-      // fila quedo con el turno, la version y la hora de este paso, y aun no existe esa
-      // entrada). Dos peticiones a la vez: una pasa el turno y la otra no duplica historial.
+      // llama y la version no cambio desde la lectura previa, y la entrada de historial solo
+      // entra si ese paso ocurrio (la fila quedo con el turno, la version y la hora de este
+      // paso, y aun no existe esa entrada). Sin la guarda de version, una escritura
+      // concurrente entre la lectura y el batch dejaria pasar el turno perdiendo la entrada
+      // 'termine' y la subida de meta. Dos peticiones a la vez: una pasa el turno y la otra
+      // no duplica historial.
       const pasoEste = 'EXISTS (SELECT 1 FROM tareas WHERE id = ? AND turno_de = ? AND version = ? AND actualizado = ?)';
       const resultados = await env.DB.batch([
         env.DB.prepare(
-          'UPDATE tareas SET turno_de = ?, version = version + 1, actualizado = ? WHERE id = ? AND estado = ? AND turno_de = ?')
-          .bind(a.siguiente, ahora, a.tarea_id, EN_ANALISIS, quien),
+          'UPDATE tareas SET turno_de = ?, version = version + 1, actualizado = ? WHERE id = ? AND estado = ? AND turno_de = ? AND version = ?')
+          .bind(a.siguiente, ahora, a.tarea_id, EN_ANALISIS, quien, previa.version),
         env.DB.prepare(
           `INSERT INTO entradas (tarea_id, autor, tipo, texto, creado)
            SELECT ?, ?, 'termine', ?, ? WHERE ${pasoEste}
@@ -261,9 +264,11 @@ async function ejecutar(env, quien, nombre, a) {
           .bind(a.tarea_id, a.siguiente, previa.version + 1, ahora, a.tarea_id, quien, ahora),
       ]);
       if (!resultados[0].meta.changes) {
-        const t = await env.DB.prepare('SELECT estado, turno_de FROM tareas WHERE id = ?').bind(a.tarea_id).first();
+        const t = await env.DB.prepare('SELECT estado, turno_de, version FROM tareas WHERE id = ?').bind(a.tarea_id).first();
         if (!t) return fallo('La tarea no existe.');
         if (t.estado !== EN_ANALISIS) return fallo('La tarea no esta EN ANALISIS.');
+        if (t.turno_de !== quien) return fallo(`No es tu turno: el turno es de ${t.turno_de}.`);
+        if (t.version !== previa.version) return fallo('La tarea cambio mientras se pasaba el turno; reintenta.');
         return fallo(`No es tu turno: el turno es de ${t.turno_de}.`);
       }
       return ok(`Turno de ${a.tarea_id} pasado a ${a.siguiente}.`);
