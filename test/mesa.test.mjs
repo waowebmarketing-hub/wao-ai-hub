@@ -15,14 +15,15 @@ function d1() {
     async all() { return { results: db.prepare(sql).all(...p).map((r) => ({ ...r })) }; },
     async first() { const r = db.prepare(sql).get(...p); return r ? { ...r } : null; },
     async run() { return { meta: { changes: db.prepare(sql).run(...p).changes } }; },
-    exec() { db.prepare(sql).run(...p); },
+    runSync() { return { meta: { changes: db.prepare(sql).run(...p).changes } }; },
   });
   return {
     db,
     prepare: (sql) => stmt(sql),
     async batch(list) {
       db.exec('BEGIN');
-      try { list.forEach((s) => s.exec()); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
+      try { const r = list.map((s) => s.runSync()); db.exec('COMMIT'); return r; }
+      catch (e) { db.exec('ROLLBACK'); throw e; }
     },
   };
 }
@@ -93,7 +94,11 @@ await t('/version es publica, sin llave, y solo un numero', async () => {
   const r = await worker.fetch(new Request('https://x.test/version'), env);
   assert.deepEqual(await r.json(), { version: 0 });
   await tool(env, K.KEY_CLAUDE, 'escribir_mi_seccion', { tarea_id: 'HUB-0005', texto: 'hola' });
-  assert.deepEqual(await (await worker.fetch(new Request('https://x.test/version'), env)).json(), { version: 1 });
+  // Cache de 2 segundos: la lectura inmediata puede traer el valor anterior...
+  assert.deepEqual(await (await worker.fetch(new Request('https://x.test/version'), env)).json(), { version: 0 });
+  // ...y una instancia nueva del modulo (cache vacia) ve el valor real.
+  const fresco = (await import('../worker.js?version-fresca')).default;
+  assert.deepEqual(await (await fresco.fetch(new Request('https://x.test/version'), env)).json(), { version: 1 });
   assert.equal((await worker.fetch(new Request('https://x.test/version', { method: 'POST' }), env)).status, 405);
 });
 
@@ -176,4 +181,133 @@ await t('ninguna respuesta contiene las llaves; el codigo no registra ni llama a
   assert.ok(!/console\.|fetch\(\s*['"`]http|waitUntil/.test(SRC));
 });
 
-console.log(`${n}/14 pass`);
+// --- arreglos de la auditoria Gemini + Rumi ---
+await t('carrera: dos marcar_termine a la vez, solo uno pasa el turno', async () => {
+  const { env } = nuevo();
+  const [a, b] = await Promise.all([
+    tool(env, K.KEY_CLAUDE, 'marcar_termine', { tarea_id: 'HUB-0005', siguiente: 'Rumi' }),
+    tool(env, K.KEY_CLAUDE, 'marcar_termine', { tarea_id: 'HUB-0005', siguiente: 'Gemini' }),
+  ]);
+  assert.equal([a, b].filter((r) => !r.isError).length, 1);
+  assert.equal([a, b].filter((r) => r.isError).length, 1);
+  assert.equal(env.DB.db.prepare("SELECT COUNT(*) c FROM entradas WHERE tipo='termine'").get().c, 1);
+  const turno = env.DB.db.prepare("SELECT turno_de FROM tareas WHERE id='HUB-0005'").get().turno_de;
+  assert.ok(['Rumi', 'Gemini'].includes(turno));
+  // Reintento despues de pasar el turno: ya no es su turno y no duplica el historial.
+  const otra = await tool(env, K.KEY_CLAUDE, 'marcar_termine', { tarea_id: 'HUB-0005', siguiente: 'Propietario' });
+  assert.equal(otra.isError, true);
+  assert.equal(env.DB.db.prepare("SELECT COUNT(*) c FROM entradas WHERE tipo='termine'").get().c, 1);
+});
+await t('idempotencia: la misma llave no duplica, ni en secuencia ni a la vez', async () => {
+  const { env } = nuevo();
+  const args = { tarea_id: 'HUB-0005', texto: 'una sola vez', idempotency_key: 'intento-1' };
+  assert.match(texto(await tool(env, K.KEY_RUMI, 'escribir_mi_seccion', args)), /Escrito/);
+  assert.match(texto(await tool(env, K.KEY_RUMI, 'escribir_mi_seccion', args)), /Ya estaba escrito/);
+  const [a, b] = await Promise.all([
+    tool(env, K.KEY_RUMI, 'escribir_mi_seccion', { ...args, idempotency_key: 'intento-2' }),
+    tool(env, K.KEY_RUMI, 'escribir_mi_seccion', { ...args, idempotency_key: 'intento-2' }),
+  ]);
+  assert.ok(!a.isError && !b.isError);
+  assert.equal(env.DB.db.prepare('SELECT COUNT(*) c FROM entradas').get().c, 2);
+  assert.equal(env.DB.db.prepare("SELECT valor v FROM meta WHERE clave='version'").get().v, 2);
+  // La misma llave en otra IA es otra entrada; sin llave, cada escritura entra.
+  await tool(env, K.KEY_GEMINI, 'escribir_mi_seccion', args);
+  await tool(env, K.KEY_RUMI, 'escribir_mi_seccion', { tarea_id: 'HUB-0005', texto: 'una sola vez' });
+  assert.equal(env.DB.db.prepare('SELECT COUNT(*) c FROM entradas').get().c, 4);
+  assert.equal((await tool(env, K.KEY_RUMI, 'escribir_mi_seccion',
+    { tarea_id: 'HUB-0005', texto: 'x', idempotency_key: 'k'.repeat(129) })).isError, true);
+});
+await t('cuerpo: tope en bytes leido en stream, multibyte incluido', async () => {
+  const { env } = nuevo();
+  // 40,000 caracteres de 2 bytes: menos del tope en caracteres, mas del tope en bytes.
+  assert.equal((await llamar(env, K.KEY_CLAUDE, 'á'.repeat(40000))).status, 413);
+  // En stream sin content-length tambien se corta al pasar el tope.
+  const stream = new ReadableStream({
+    start(c) { c.enqueue(new TextEncoder().encode('x'.repeat(40000))); c.enqueue(new TextEncoder().encode('x'.repeat(40000))); c.close(); },
+  });
+  const r = await worker.fetch(new Request(`https://x.test/mcp/${K.KEY_CLAUDE}`,
+    { method: 'POST', body: stream, duplex: 'half' }), env);
+  assert.equal(r.status, 413);
+  // UTF-8 invalido: error de parseo, no excepcion.
+  const malo = await worker.fetch(new Request(`https://x.test/mcp/${K.KEY_CLAUDE}`,
+    { method: 'POST', body: new Uint8Array([0xff, 0xfe, 0x7b]) }), env);
+  assert.equal((await malo.json()).error.code, -32700);
+});
+await t('filas faltantes: /version 503 y leer_registro controlado, sin 500', async () => {
+  const { env } = nuevo();
+  env.DB.db.exec("DELETE FROM meta WHERE clave='version'; DELETE FROM registro WHERE id=1");
+  const fresco = (await import('../worker.js?sin-filas')).default;
+  const r = await fresco.fetch(new Request('https://x.test/version'), env);
+  assert.equal(r.status, 503);
+  assert.deepEqual(await r.json(), { error: 'mesa_no_configurada' });
+  const reg = await tool(env, K.KEY_CLAUDE, 'leer_registro');
+  assert.equal(reg.isError, true);
+  assert.match(texto(reg), /Registro no inicializado/);
+});
+await t('leer tarea: limite por defecto, paginacion con desde_id y validacion', async () => {
+  const { env } = nuevo();
+  for (let i = 1; i <= 60; i++) {
+    env.DB.db.prepare("INSERT INTO entradas (tarea_id, autor, tipo, texto, creado) VALUES ('HUB-0005','Rumi','seccion',?,'2026-12-18T10:00:00.000Z')")
+      .run(`entrada ${i}`);
+  }
+  const def = texto(await tool(env, K.KEY_RUMI, 'leer_tarea_en_analisis'));
+  assert.match(def, /mostrando 50 de 60/);
+  assert.match(def, /desde_id=0/);
+  assert.ok(def.includes('entrada 60') && !def.includes('entrada 10\n'));
+  const pag1 = texto(await tool(env, K.KEY_RUMI, 'leer_tarea_en_analisis', { limite: 25, desde_id: 0 }));
+  assert.match(pag1, /mostrando 25 de 60/);
+  assert.match(pag1, /continua con desde_id=25/);
+  const pag2 = texto(await tool(env, K.KEY_RUMI, 'leer_tarea_en_analisis', { limite: 25, desde_id: 25 }));
+  assert.match(pag2, /continua con desde_id=50/);
+  const pag3 = texto(await tool(env, K.KEY_RUMI, 'leer_tarea_en_analisis', { limite: 25, desde_id: 50 }));
+  assert.match(pag3, /mostrando 10 de 60/);
+  assert.ok(!pag3.includes('continua con'));
+  for (const a of [{ limite: 0 }, { limite: 201 }, { limite: 1.5 }, { limite: '5' }, { desde_id: -1 }, { desde_id: 2.5 }]) {
+    assert.equal((await tool(env, K.KEY_RUMI, 'leer_tarea_en_analisis', a)).isError, true, JSON.stringify(a));
+  }
+});
+await t('encabezados: 404 y 405 en JSON con nosniff y no-store', async () => {
+  const { env } = nuevo();
+  for (const [req, status] of [
+    [new Request('https://x.test/otra', { method: 'POST' }), 404],
+    [new Request('https://x.test/version', { method: 'POST' }), 405],
+    [new Request('https://x.test/mcp/' + K.KEY_CLAUDE), 405],
+  ]) {
+    const r = await worker.fetch(req, env);
+    assert.equal(r.status, status);
+    assert.equal(r.headers.get('content-type'), 'application/json');
+    assert.equal(r.headers.get('cache-control'), 'no-store');
+    assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(typeof (await r.json()).error, 'string');
+  }
+});
+await t('llave demasiado larga no entra; msg.id invalido se rechaza', async () => {
+  const { env } = nuevo();
+  assert.equal((await llamar(env, 'c'.repeat(257), rpc(1, 'ping'))).status, 401);
+  assert.equal((await llamar(env, K.KEY_CLAUDE, rpc(1, 'ping'), 'header')).status, 200);
+  for (const id of [true, {}, []]) {
+    const r = await (await llamar(env, K.KEY_CLAUDE, { jsonrpc: '2.0', id, method: 'ping' })).json();
+    assert.equal(r.error.code, -32600);
+  }
+  assert.equal((await llamar(env, K.KEY_CLAUDE, rpc('abc', 'ping'))).status, 200);
+  assert.equal((await llamar(env, K.KEY_CLAUDE, rpc(null, 'ping'))).status, 200);
+});
+await t('argumento __proto__ o constructor no pasa como extra', async () => {
+  const { env } = nuevo();
+  for (const k of ['__proto__', 'constructor']) {
+    const cuerpo = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"leer_estado","arguments":{"${k}":{}}}}`;
+    const r = await (await llamar(env, K.KEY_CLAUDE, cuerpo)).json();
+    assert.equal(r.result.isError, true);
+    assert.match(texto(r.result), /argumento no permitido/);
+  }
+});
+await t('tarea en analisis estable: escribir en la vieja no la vuelve principal', async () => {
+  const { env } = nuevo();
+  env.DB.db.exec(`INSERT INTO tareas (id, titulo, estado, ronda, turno_de, version, actualizado)
+    VALUES ('HUB-0003','Vieja','EN ANÁLISIS',1,'Gemini',0,'2026-12-16T10:00:00.000Z')`);
+  await tool(env, K.KEY_GEMINI, 'escribir_mi_seccion', { tarea_id: 'HUB-0003', texto: 'en la vieja' });
+  const v = JSON.parse(texto(await tool(env, K.KEY_CLAUDE, 'ver_turno')));
+  assert.equal(v.tarea_id, 'HUB-0005');
+});
+
+console.log(`${n} pass`);
