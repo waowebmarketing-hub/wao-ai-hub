@@ -1,4 +1,4 @@
--- wao-mesa-mcp: schema D1. Sin datos de clientes ni claves. Las llaves viven solo como secretos del worker.
+-- wao-ai-hub (wao-mesa-mcp): schema D1. Sin datos de clientes ni claves. Las llaves viven solo como secretos del worker.
 
 CREATE TABLE tareas (
   id          TEXT PRIMARY KEY,
@@ -17,8 +17,15 @@ CREATE TABLE entradas (
   autor    TEXT NOT NULL CHECK (autor IN ('Claude','Rumi','Gemini')),
   tipo     TEXT NOT NULL CHECK (tipo IN ('seccion','termine')),
   texto    TEXT NOT NULL,
-  creado   TEXT NOT NULL
+  creado   TEXT NOT NULL,
+  idempotency_key TEXT
 );
+
+-- Un reintento con la misma idempotency_key de la misma IA en la misma tarea no duplica la
+-- entrada. Sin llave (NULL) no hay limite: el historial sigue siendo de solo agregar.
+CREATE UNIQUE INDEX entradas_idempotencia
+  ON entradas (tarea_id, autor, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
 
 CREATE TRIGGER entradas_no_editar BEFORE UPDATE ON entradas
 BEGIN SELECT RAISE(ABORT, 'entradas es solo de agregar'); END;
