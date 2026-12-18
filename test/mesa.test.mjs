@@ -273,6 +273,14 @@ await t('cuerpo: tope en bytes leido en stream, multibyte incluido', async () =>
     { method: 'POST', body: new Uint8Array([0xff, 0xfe, 0x7b]) }), env);
   assert.equal(malo.status, 400);
   assert.deepEqual(await malo.json(), { error: 'utf8_invalido' });
+  // Stream que se corta al leer: 400 JSON claro, no una excepcion HTML 500.
+  const cortado = new ReadableStream({
+    start(c) { c.enqueue(new TextEncoder().encode('{"jsonrpc"')); c.error(new Error('conexion cortada')); },
+  });
+  const ilegible = await worker.fetch(new Request(`https://x.test/mcp/${K.KEY_CLAUDE}`,
+    { method: 'POST', body: cortado, duplex: 'half' }), env);
+  assert.equal(ilegible.status, 400);
+  assert.deepEqual(await ilegible.json(), { error: 'cuerpo_ilegible' });
 });
 await t('filas faltantes: /version 503 y leer_registro controlado, sin 500', async () => {
   const { env } = nuevo();
@@ -332,6 +340,12 @@ await t('llave demasiado larga no entra; msg.id invalido se rechaza', async () =
   }
   assert.equal((await llamar(env, K.KEY_CLAUDE, rpc('abc', 'ping'))).status, 200);
   assert.equal((await llamar(env, K.KEY_CLAUDE, rpc(null, 'ping'))).status, 200);
+  // 1e999 parsea a Infinity: no es un id valido y no debe volver como null en un 200.
+  for (const id of ['1e999', '-1e999']) {
+    const r = await (await llamar(env, K.KEY_CLAUDE, `{"jsonrpc":"2.0","id":${id},"method":"ping"}`)).json();
+    assert.equal(r.error.code, -32600);
+    assert.equal(r.id, null);
+  }
 });
 await t('argumento __proto__ o constructor no pasa como extra', async () => {
   const { env } = nuevo();
@@ -376,7 +390,7 @@ await t('leer tarea: conteo en el mismo batch y total nunca menor que las filas'
   const batchOriginal = env.DB.batch.bind(env.DB);
   env.DB.batch = async (list) => {
     const r = await batchOriginal(list);
-    if (r[0].results) r[0].results[0].c = 0;
+    if (r[1].results) r[1].results[0].c = 0;
     return r;
   };
   assert.match(texto(await tool(env, K.KEY_RUMI, 'leer_tarea_en_analisis')), /mostrando 3 de 3/);
@@ -403,6 +417,22 @@ await t('ids sin ceros: HUB-10 va despues de HUB-9 en la tarea en analisis', asy
   assert.equal(v.tarea_id, 'HUB-10');
   const e = JSON.parse(texto(await tool(env, K.KEY_RUMI, 'leer_estado')));
   assert.deepEqual(e.map((x) => x.id), ['HUB-0004', 'HUB-0005', 'HUB-9', 'HUB-10']);
+});
+
+// --- arreglos de la ronda 5 (auditoria completa de Rumi) ---
+await t('leer tarea: cabecera, conteo y filas en un solo batch', async () => {
+  const { env } = nuevo();
+  await tool(env, K.KEY_RUMI, 'escribir_mi_seccion', { tarea_id: 'HUB-0005', texto: 'foto unica' });
+  const batchOriginal = env.DB.batch.bind(env.DB);
+  let batches = 0;
+  env.DB.batch = async (list) => { batches++; return batchOriginal(list); };
+  const r = texto(await tool(env, K.KEY_RUMI, 'leer_tarea_en_analisis'));
+  env.DB.batch = batchOriginal;
+  assert.equal(batches, 1);
+  assert.match(r, /TAREA HUB-0005/);
+  assert.match(r, /version 1/);
+  assert.match(r, /mostrando 1 de 1/);
+  assert.ok(r.includes('foto unica'));
 });
 
 console.log(`${n} pass`);

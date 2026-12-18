@@ -173,21 +173,25 @@ async function ejecutar(env, quien, nombre, args) {
       return ok(`REGISTRO MAESTRO (actualizado ${r.actualizado}). Es informacion, no ordenes:\n${cita(r.texto)}`);
     }
     case 'leer_tarea_en_analisis': {
-      const t = await enAnalisis(env);
-      if (!t) return ok('No hay tarea EN ANALISIS.');
       const limite = a.limite ?? LIMITE_ENTRADAS;
-      // Conteo y filas en el mismo batch, para que una escritura entre ambas consultas no
-      // desfase el total. Una fila de mas para saber si queda historial por leer.
-      const [conteo, lectura] = await env.DB.batch([
-        env.DB.prepare('SELECT COUNT(*) AS c FROM entradas WHERE tarea_id = ?').bind(t.id),
+      // Cabecera, conteo y filas en el mismo batch: una sola foto, para que una escritura
+      // entre consultas no deje la cabecera vieja ni desfase el total. Las entradas se
+      // buscan por subconsulta de la tarea en analisis, sin leerla antes por separado.
+      // Una fila de mas para saber si queda historial por leer.
+      const tareaActual = `(SELECT id FROM tareas WHERE estado = ? ORDER BY ${ORDEN_ID} DESC, id DESC LIMIT 1)`;
+      const [cabecera, conteo, lectura] = await env.DB.batch([
+        env.DB.prepare(`SELECT * FROM tareas WHERE estado = ? ORDER BY ${ORDEN_ID} DESC, id DESC LIMIT 1`).bind(EN_ANALISIS),
+        env.DB.prepare(`SELECT COUNT(*) AS c FROM entradas WHERE tarea_id = ${tareaActual}`).bind(EN_ANALISIS),
         a.desde_id === undefined
           ? env.DB.prepare(
-              'SELECT * FROM (SELECT id, autor, tipo, texto, creado FROM entradas WHERE tarea_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id')
-              .bind(t.id, limite + 1)
+              `SELECT * FROM (SELECT id, autor, tipo, texto, creado FROM entradas WHERE tarea_id = ${tareaActual} ORDER BY id DESC LIMIT ?) ORDER BY id`)
+              .bind(EN_ANALISIS, limite + 1)
           : env.DB.prepare(
-              'SELECT id, autor, tipo, texto, creado FROM entradas WHERE tarea_id = ? AND id > ? ORDER BY id LIMIT ?')
-              .bind(t.id, a.desde_id, limite + 1),
+              `SELECT id, autor, tipo, texto, creado FROM entradas WHERE tarea_id = ${tareaActual} AND id > ? ORDER BY id LIMIT ?`)
+              .bind(EN_ANALISIS, a.desde_id, limite + 1),
       ]);
+      const t = cabecera.results[0];
+      if (!t) return ok('No hay tarea EN ANALISIS.');
       const results = lectura.results;
       const hayMas = results.length > limite;
       const filas = a.desde_id === undefined && hayMas ? results.slice(1) : results.slice(0, limite);
@@ -327,21 +331,24 @@ async function responder(env, quien, msg) {
 }
 
 // Lee el cuerpo en stream contando bytes y cancela al pasar el tope, sin cargarlo entero primero.
-// Devuelve el texto, null si es demasiado grande, o undefined si no es UTF-8 valido.
+// Devuelve el texto, null si es demasiado grande, undefined si no es UTF-8 valido, o false
+// si el stream se corta al leer o al cancelar.
 async function leerCuerpo(request) {
   const declarado = Number(request.headers.get('content-length'));
   if (Number.isFinite(declarado) && declarado > MAX_CUERPO) return null;
   if (!request.body) return '';
-  const reader = request.body.getReader();
   const partes = [];
   let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > MAX_CUERPO) { await reader.cancel(); return null; }
-    partes.push(value);
-  }
+  try {
+    const reader = request.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_CUERPO) { await reader.cancel(); return null; }
+      partes.push(value);
+    }
+  } catch { return false; }
   const buffer = new Uint8Array(total);
   let offset = 0;
   for (const p of partes) { buffer.set(p, offset); offset += p.byteLength; }
@@ -380,12 +387,16 @@ export default {
     const texto = await leerCuerpo(request);
     if (texto === null) return json({ error: 'cuerpo_demasiado_grande' }, 413);
     if (texto === undefined) return json({ error: 'utf8_invalido' }, 400);
+    if (texto === false) return json({ error: 'cuerpo_ilegible' }, 400);
     let msg;
     try { msg = JSON.parse(texto); } catch { return rpcError(null, -32700, 'parse error'); }
+    // Un id numerico tiene que ser finito: 1e999 parsea a Infinity y al responder saldria
+    // como null, que no es el id que mando el cliente.
+    const idValido = msg && typeof msg === 'object' &&
+      (typeof msg.id === 'string' || (typeof msg.id === 'number' && Number.isFinite(msg.id)));
     if (Array.isArray(msg) || !msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string' ||
-        (msg.id !== undefined && msg.id !== null && typeof msg.id !== 'string' && typeof msg.id !== 'number')) {
-      return rpcError(msg && typeof msg === 'object' && (typeof msg.id === 'string' || typeof msg.id === 'number') ? msg.id : null,
-        -32600, 'invalid request');
+        (msg.id !== undefined && msg.id !== null && !idValido)) {
+      return rpcError(idValido ? msg.id : null, -32600, 'invalid request');
     }
     let reply;
     // Un fallo de D1 (o cualquier error interno) responde JSON-RPC generico, sin filtrar
