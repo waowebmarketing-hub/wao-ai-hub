@@ -38,7 +38,7 @@ const iguales = (a, b) => a.reduce((d, x, i) => d | (x ^ b[i]), 0) === 0;
 
 function configurado(env) {
   const llaves = Object.keys(LLAVES).map((k) => env[k]);
-  return Boolean(env.DB) && llaves.every((l) => typeof l === 'string' && l.length >= MIN_LLAVE) && new Set(llaves).size === llaves.length;
+  return Boolean(env.DB) && llaves.every((l) => typeof l === 'string' && l.length >= MIN_LLAVE && l.length <= MAX_LLAVE) && new Set(llaves).size === llaves.length;
 }
 
 // Compara con las tres llaves sin cortar antes, para no filtrar cual acerto por tiempo.

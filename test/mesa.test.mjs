@@ -435,4 +435,55 @@ await t('leer tarea: cabecera, conteo y filas en un solo batch', async () => {
   assert.ok(r.includes('foto unica'));
 });
 
+// --- arreglos de la ronda 6 (revision 5 de Gemini) ---
+await t('secreto de mas de 256 caracteres: mesa no configurada, 503', async () => {
+  const { env } = nuevo();
+  const r = await llamar({ ...env, KEY_GEMINI: 'g'.repeat(257) }, K.KEY_CLAUDE, rpc(1, 'ping'));
+  assert.equal(r.status, 503);
+  assert.deepEqual(await r.json(), { error: 'mesa_no_configurada' });
+  // En el tope exacto si configura y entra.
+  const enTope = 'g'.repeat(256);
+  assert.equal((await llamar({ ...env, KEY_GEMINI: enTope }, enTope, rpc(1, 'ping'))).status, 200);
+});
+await t('segmento de ruta invalido manda sobre Bearer valido: 401', async () => {
+  const { env } = nuevo();
+  const r = await worker.fetch(new Request('https://x.test/mcp/no-es-una-llave', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${K.KEY_CLAUDE}` },
+    body: JSON.stringify(rpc(1, 'ping')),
+  }), env);
+  assert.equal(r.status, 401);
+  assert.deepEqual(await r.json(), { error: 'no_autorizado' });
+});
+await t('percent-encoding malformado en la ruta: 401, sin excepcion', async () => {
+  const { env } = nuevo();
+  const r = await worker.fetch(new Request('https://x.test/mcp/%E0%A4%A', {
+    method: 'POST',
+    body: JSON.stringify(rpc(1, 'ping')),
+  }), env);
+  assert.equal(r.status, 401);
+  assert.deepEqual(await r.json(), { error: 'no_autorizado' });
+});
+await t('content-length negativo cae al stream y el tope sigue aplicando: 413', async () => {
+  const { env } = nuevo();
+  const r = await worker.fetch(new Request(`https://x.test/mcp/${K.KEY_CLAUDE}`, {
+    method: 'POST',
+    headers: { 'content-length': '-5' },
+    body: 'x'.repeat(70000),
+  }), env);
+  assert.equal(r.status, 413);
+  assert.deepEqual(await r.json(), { error: 'cuerpo_demasiado_grande' });
+});
+await t('leer tarea: desde_id mayor que el ultimo id muestra 0 de N, sin error', async () => {
+  const { env } = nuevo();
+  for (let i = 1; i <= 3; i++) {
+    env.DB.db.prepare("INSERT INTO entradas (tarea_id, autor, tipo, texto, creado) VALUES ('HUB-0005','Rumi','seccion',?,'2026-12-18T10:00:00.000Z')")
+      .run(`entrada ${i}`);
+  }
+  const r = await tool(env, K.KEY_RUMI, 'leer_tarea_en_analisis', { desde_id: 9999 });
+  assert.ok(!r.isError);
+  assert.match(texto(r), /mostrando 0 de 3/);
+  assert.ok(!texto(r).includes('continua con'));
+});
+
 console.log(`${n} pass`);
