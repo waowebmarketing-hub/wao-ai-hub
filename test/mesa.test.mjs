@@ -15,7 +15,11 @@ function d1() {
     async all() { return { results: db.prepare(sql).all(...p).map((r) => ({ ...r })) }; },
     async first() { const r = db.prepare(sql).get(...p); return r ? { ...r } : null; },
     async run() { return { meta: { changes: db.prepare(sql).run(...p).changes } }; },
-    runSync() { return { meta: { changes: db.prepare(sql).run(...p).changes } }; },
+    // Como D1: un SELECT dentro de batch devuelve sus filas en results.
+    runSync() {
+      if (/^\s*SELECT/i.test(sql)) return { results: db.prepare(sql).all(...p).map((r) => ({ ...r })), meta: { changes: 0 } };
+      return { meta: { changes: db.prepare(sql).run(...p).changes } };
+    },
   });
   return {
     db,
@@ -89,16 +93,19 @@ await t('protocolo: initialize, notificacion 202, lista de 6 herramientas, error
 });
 
 // --- version publica ---
-await t('/version es publica, sin llave, y solo un numero', async () => {
+await t('/version es publica, sin llave, y solo un numero; escribir invalida su cache', async () => {
   const { env } = nuevo();
   const r = await worker.fetch(new Request('https://x.test/version'), env);
   assert.deepEqual(await r.json(), { version: 0 });
+  // Escribir en el mismo isolate invalida la cache: la lectura inmediata ve el valor nuevo.
   await tool(env, K.KEY_CLAUDE, 'escribir_mi_seccion', { tarea_id: 'HUB-0005', texto: 'hola' });
-  // Cache de 2 segundos: la lectura inmediata puede traer el valor anterior...
-  assert.deepEqual(await (await worker.fetch(new Request('https://x.test/version'), env)).json(), { version: 0 });
-  // ...y una instancia nueva del modulo (cache vacia) ve el valor real.
-  const fresco = (await import('../worker.js?version-fresca')).default;
-  assert.deepEqual(await (await fresco.fetch(new Request('https://x.test/version'), env)).json(), { version: 1 });
+  assert.deepEqual(await (await worker.fetch(new Request('https://x.test/version'), env)).json(), { version: 1 });
+  // Sin escritura propia, la cache de 2 segundos sigue sirviendo el valor guardado...
+  env.DB.db.exec("UPDATE meta SET valor = 10 WHERE clave = 'version'");
+  assert.deepEqual(await (await worker.fetch(new Request('https://x.test/version'), env)).json(), { version: 1 });
+  // ...y pasar el turno tambien la invalida (10 + 1 del paso).
+  await tool(env, K.KEY_CLAUDE, 'marcar_termine', { tarea_id: 'HUB-0005', siguiente: 'Rumi' });
+  assert.deepEqual(await (await worker.fetch(new Request('https://x.test/version'), env)).json(), { version: 11 });
   assert.equal((await worker.fetch(new Request('https://x.test/version', { method: 'POST' }), env)).status, 405);
 });
 
@@ -163,10 +170,12 @@ await t('el historial no se edita ni se borra', async () => {
   assert.throws(() => env.DB.db.exec("UPDATE entradas SET texto='b'"), /solo de agregar/);
   assert.throws(() => env.DB.db.exec('DELETE FROM entradas'), /solo de agregar/);
 });
-await t('un batch fallido no deja nada a medias', async () => {
+await t('un batch fallido no deja nada a medias y responde error JSON-RPC', async () => {
   const { env } = nuevo();
   env.DB.db.exec('DROP TABLE meta');
-  await assert.rejects(tool(env, K.KEY_CLAUDE, 'escribir_mi_seccion', { tarea_id: 'HUB-0005', texto: 'a' }));
+  const r = await (await llamar(env, K.KEY_CLAUDE,
+    rpc(1, 'tools/call', { name: 'escribir_mi_seccion', arguments: { tarea_id: 'HUB-0005', texto: 'a' } }))).json();
+  assert.equal(r.error.code, -32603);
   assert.equal(env.DB.db.prepare('SELECT COUNT(*) c FROM entradas').get().c, 0);
   assert.equal(env.DB.db.prepare("SELECT version v FROM tareas WHERE id='HUB-0005'").get().v, 0);
 });
@@ -259,10 +268,11 @@ await t('cuerpo: tope en bytes leido en stream, multibyte incluido', async () =>
   const r = await worker.fetch(new Request(`https://x.test/mcp/${K.KEY_CLAUDE}`,
     { method: 'POST', body: stream, duplex: 'half' }), env);
   assert.equal(r.status, 413);
-  // UTF-8 invalido: error de parseo, no excepcion.
+  // UTF-8 invalido: 400 JSON claro, no un 200 de parseo ni una excepcion.
   const malo = await worker.fetch(new Request(`https://x.test/mcp/${K.KEY_CLAUDE}`,
     { method: 'POST', body: new Uint8Array([0xff, 0xfe, 0x7b]) }), env);
-  assert.equal((await malo.json()).error.code, -32700);
+  assert.equal(malo.status, 400);
+  assert.deepEqual(await malo.json(), { error: 'utf8_invalido' });
 });
 await t('filas faltantes: /version 503 y leer_registro controlado, sin 500', async () => {
   const { env } = nuevo();
@@ -339,6 +349,60 @@ await t('tarea en analisis estable: escribir en la vieja no la vuelve principal'
   await tool(env, K.KEY_GEMINI, 'escribir_mi_seccion', { tarea_id: 'HUB-0003', texto: 'en la vieja' });
   const v = JSON.parse(texto(await tool(env, K.KEY_CLAUDE, 'ver_turno')));
   assert.equal(v.tarea_id, 'HUB-0005');
+});
+
+// --- arreglos de la revision 4 de Gemini ---
+await t('fallo de D1: /version 503 JSON y /mcp -32603, sin filtrar detalle', async () => {
+  const { env } = nuevo();
+  const roto = { ...env, DB: { prepare() { throw new Error('detalle interno secreto'); }, batch: async () => { throw new Error('detalle interno secreto'); } } };
+  const fresco = (await import('../worker.js?d1-roto')).default;
+  const v = await fresco.fetch(new Request('https://x.test/version'), roto);
+  assert.equal(v.status, 503);
+  assert.deepEqual(await v.json(), { error: 'mesa_no_disponible' });
+  const m = await llamar(roto, K.KEY_CLAUDE, rpc(7, 'tools/call', { name: 'leer_estado', arguments: {} }));
+  assert.equal(m.headers.get('content-type'), 'application/json');
+  const cuerpo = await m.json();
+  assert.equal(cuerpo.id, 7);
+  assert.equal(cuerpo.error.code, -32603);
+  assert.ok(!JSON.stringify(cuerpo).includes('secreto'));
+});
+await t('leer tarea: conteo en el mismo batch y total nunca menor que las filas', async () => {
+  const { env } = nuevo();
+  for (let i = 1; i <= 3; i++) {
+    env.DB.db.prepare("INSERT INTO entradas (tarea_id, autor, tipo, texto, creado) VALUES ('HUB-0005','Rumi','seccion',?,'2026-12-18T10:00:00.000Z')")
+      .run(`entrada ${i}`);
+  }
+  // Aunque el conteo viniera desfasado a 0, el total mostrado no contradice las filas.
+  const batchOriginal = env.DB.batch.bind(env.DB);
+  env.DB.batch = async (list) => {
+    const r = await batchOriginal(list);
+    if (r[0].results) r[0].results[0].c = 0;
+    return r;
+  };
+  assert.match(texto(await tool(env, K.KEY_RUMI, 'leer_tarea_en_analisis')), /mostrando 3 de 3/);
+  env.DB.batch = batchOriginal;
+  assert.match(texto(await tool(env, K.KEY_RUMI, 'leer_tarea_en_analisis')), /mostrando 3 de 3/);
+});
+await t('trim: tarea_id e idempotency_key con espacios son los mismos', async () => {
+  const { env } = nuevo();
+  assert.match(texto(await tool(env, K.KEY_RUMI, 'escribir_mi_seccion',
+    { tarea_id: ' HUB-0005 ', texto: 'con espacios', idempotency_key: ' k1 ' })), /Escrito en tu seccion de HUB-0005/);
+  assert.match(texto(await tool(env, K.KEY_RUMI, 'escribir_mi_seccion',
+    { tarea_id: 'HUB-0005', texto: 'con espacios', idempotency_key: 'k1' })), /Ya estaba escrito/);
+  assert.equal(env.DB.db.prepare('SELECT COUNT(*) c FROM entradas').get().c, 1);
+  assert.equal(env.DB.db.prepare('SELECT idempotency_key k FROM entradas').get().k, 'k1');
+  assert.match(texto(await tool(env, K.KEY_CLAUDE, 'marcar_termine',
+    { tarea_id: ' HUB-0005 ', siguiente: 'Rumi' })), /pasado a Rumi/);
+});
+await t('ids sin ceros: HUB-10 va despues de HUB-9 en la tarea en analisis', async () => {
+  const { env } = nuevo();
+  env.DB.db.exec(`INSERT INTO tareas (id, titulo, estado, ronda, turno_de, version, actualizado) VALUES
+    ('HUB-9','Nueve','EN ANÁLISIS',1,'Gemini',0,'2026-12-18T11:00:00.000Z'),
+    ('HUB-10','Diez','EN ANÁLISIS',1,'Rumi',0,'2026-12-18T12:00:00.000Z')`);
+  const v = JSON.parse(texto(await tool(env, K.KEY_RUMI, 'ver_turno')));
+  assert.equal(v.tarea_id, 'HUB-10');
+  const e = JSON.parse(texto(await tool(env, K.KEY_RUMI, 'leer_estado')));
+  assert.deepEqual(e.map((x) => x.id), ['HUB-0004', 'HUB-0005', 'HUB-9', 'HUB-10']);
 });
 
 console.log(`${n} pass`);

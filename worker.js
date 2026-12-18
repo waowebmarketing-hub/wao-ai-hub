@@ -17,6 +17,12 @@ const MAX_CUERPO = 65536;
 const LIMITE_ENTRADAS = 50;
 const CACHE_VERSION_MS = 2000;
 
+// Cache corta de /version para no golpear D1 en cada lectura del vigilante. Solo se guarda una
+// respuesta buena; una mesa sin fila de version sigue respondiendo 503 en cada intento. Una
+// escritura exitosa en este mismo isolate la invalida, para no servir la version anterior.
+let cacheVersion = { valor: null, expira: 0 };
+const invalidarCacheVersion = () => { cacheVersion = { valor: null, expira: 0 }; };
+
 const enc = new TextEncoder();
 const json = (body, status = 200, extra = {}) =>
   new Response(JSON.stringify(body), {
@@ -145,13 +151,21 @@ function validar(schema, args) {
 const ok = (text) => ({ content: [{ type: 'text', text }] });
 const fallo = (text) => ({ content: [{ type: 'text', text }], isError: true });
 const cita = (t) => t.split('\n').map((l) => `> ${l}`).join('\n');
+// Orden por el numero del id (HUB-10 despues de HUB-9), no lexicografico: con ids sin ceros
+// a la izquierda, ORDER BY id pondria HUB-9 por encima de HUB-10.
+const ORDEN_ID = "CAST(substr(id, instr(id, '-') + 1) AS INTEGER)";
 const enAnalisis = (env) =>
-  env.DB.prepare('SELECT * FROM tareas WHERE estado = ? ORDER BY id DESC LIMIT 1').bind(EN_ANALISIS).first();
+  env.DB.prepare(`SELECT * FROM tareas WHERE estado = ? ORDER BY ${ORDEN_ID} DESC, id DESC LIMIT 1`).bind(EN_ANALISIS).first();
 const yaEscrita = (env, tareaId, autor, llave) =>
   env.DB.prepare('SELECT id FROM entradas WHERE tarea_id = ? AND autor = ? AND idempotency_key = ?')
     .bind(tareaId, autor, llave).first();
 
-async function ejecutar(env, quien, nombre, a) {
+async function ejecutar(env, quien, nombre, args) {
+  // Los identificadores se normalizan una sola vez, igual que validar revisa con trim:
+  // ' HUB-0005 ' es HUB-0005 y 'k1 ' es la misma idempotency_key que 'k1'.
+  const a = { ...args };
+  if (typeof a.tarea_id === 'string') a.tarea_id = a.tarea_id.trim();
+  if (typeof a.idempotency_key === 'string') a.idempotency_key = a.idempotency_key.trim();
   switch (nombre) {
     case 'leer_registro': {
       const r = await env.DB.prepare('SELECT texto, actualizado FROM registro WHERE id = 1').first();
@@ -162,17 +176,23 @@ async function ejecutar(env, quien, nombre, a) {
       const t = await enAnalisis(env);
       if (!t) return ok('No hay tarea EN ANALISIS.');
       const limite = a.limite ?? LIMITE_ENTRADAS;
-      const total = (await env.DB.prepare('SELECT COUNT(*) AS c FROM entradas WHERE tarea_id = ?').bind(t.id).first()).c;
-      // Una fila de mas para saber si queda historial por leer sin otra consulta.
-      const { results } = a.desde_id === undefined
-        ? await env.DB.prepare(
-            'SELECT * FROM (SELECT id, autor, tipo, texto, creado FROM entradas WHERE tarea_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id')
-            .bind(t.id, limite + 1).all()
-        : await env.DB.prepare(
-            'SELECT id, autor, tipo, texto, creado FROM entradas WHERE tarea_id = ? AND id > ? ORDER BY id LIMIT ?')
-            .bind(t.id, a.desde_id, limite + 1).all();
+      // Conteo y filas en el mismo batch, para que una escritura entre ambas consultas no
+      // desfase el total. Una fila de mas para saber si queda historial por leer.
+      const [conteo, lectura] = await env.DB.batch([
+        env.DB.prepare('SELECT COUNT(*) AS c FROM entradas WHERE tarea_id = ?').bind(t.id),
+        a.desde_id === undefined
+          ? env.DB.prepare(
+              'SELECT * FROM (SELECT id, autor, tipo, texto, creado FROM entradas WHERE tarea_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id')
+              .bind(t.id, limite + 1)
+          : env.DB.prepare(
+              'SELECT id, autor, tipo, texto, creado FROM entradas WHERE tarea_id = ? AND id > ? ORDER BY id LIMIT ?')
+              .bind(t.id, a.desde_id, limite + 1),
+      ]);
+      const results = lectura.results;
       const hayMas = results.length > limite;
       const filas = a.desde_id === undefined && hayMas ? results.slice(1) : results.slice(0, limite);
+      // El total mostrado nunca contradice las filas mostradas.
+      const total = Math.max(conteo.results[0]?.c ?? 0, filas.length);
       const partes = filas.map((e) =>
         e.autor === quien
           ? `[${e.autor} - ${e.tipo} - #${e.id} - ${e.creado}] (tuyo)\n${e.texto}`
@@ -188,7 +208,7 @@ async function ejecutar(env, quien, nombre, a) {
       ].join('\n'));
     }
     case 'leer_estado': {
-      const { results } = await env.DB.prepare('SELECT id, titulo, estado, ronda, turno_de, version FROM tareas ORDER BY id').all();
+      const { results } = await env.DB.prepare(`SELECT id, titulo, estado, ronda, turno_de, version FROM tareas ORDER BY ${ORDEN_ID}, id`).all();
       return ok(JSON.stringify(results));
     }
     case 'ver_turno': {
@@ -231,6 +251,7 @@ async function ejecutar(env, quien, nombre, a) {
         const t = await env.DB.prepare('SELECT estado FROM tareas WHERE id = ?').bind(a.tarea_id).first();
         return fallo(t ? 'La tarea no esta EN ANALISIS: no se escribe.' : 'La tarea no existe.');
       }
+      invalidarCacheVersion();
       return ok(`Escrito en tu seccion de ${a.tarea_id}, firmado como ${quien}.`);
     }
     case 'marcar_termine': {
@@ -271,6 +292,7 @@ async function ejecutar(env, quien, nombre, a) {
         if (t.version !== previa.version) return fallo('La tarea cambio mientras se pasaba el turno; reintenta.');
         return fallo('No se pudo pasar el turno; reintenta.');
       }
+      invalidarCacheVersion();
       return ok(`Turno de ${a.tarea_id} pasado a ${a.siguiente}.`);
     }
     default:
@@ -326,10 +348,6 @@ async function leerCuerpo(request) {
   try { return new TextDecoder('utf-8', { fatal: true }).decode(buffer); } catch { return undefined; }
 }
 
-// Cache corta de /version para no golpear D1 en cada lectura del vigilante. Solo se guarda una
-// respuesta buena; una mesa sin fila de version sigue respondiendo 503 en cada intento.
-let cacheVersion = { valor: null, expira: 0 };
-
 export default {
   async fetch(request, env) {
     let url;
@@ -341,7 +359,10 @@ export default {
       if (cacheVersion.valor !== null && Date.now() < cacheVersion.expira) {
         return json({ version: cacheVersion.valor });
       }
-      const r = await env.DB.prepare("SELECT valor FROM meta WHERE clave = 'version'").first();
+      let r;
+      // Un fallo de D1 responde JSON controlado, nunca el HTML 500 de la plataforma.
+      try { r = await env.DB.prepare("SELECT valor FROM meta WHERE clave = 'version'").first(); }
+      catch { return json({ error: 'mesa_no_disponible' }, 503); }
       if (!r) return json({ error: 'mesa_no_configurada' }, 503);
       cacheVersion = { valor: r.valor, expira: Date.now() + CACHE_VERSION_MS };
       return json({ version: r.valor });
@@ -358,6 +379,7 @@ export default {
 
     const texto = await leerCuerpo(request);
     if (texto === null) return json({ error: 'cuerpo_demasiado_grande' }, 413);
+    if (texto === undefined) return json({ error: 'utf8_invalido' }, 400);
     let msg;
     try { msg = JSON.parse(texto); } catch { return rpcError(null, -32700, 'parse error'); }
     if (Array.isArray(msg) || !msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string' ||
@@ -365,7 +387,11 @@ export default {
       return rpcError(msg && typeof msg === 'object' && (typeof msg.id === 'string' || typeof msg.id === 'number') ? msg.id : null,
         -32600, 'invalid request');
     }
-    const reply = await responder(env, quien, msg);
+    let reply;
+    // Un fallo de D1 (o cualquier error interno) responde JSON-RPC generico, sin filtrar
+    // detalle interno ni secretos, en vez de escapar como HTML 500 de la plataforma.
+    try { reply = await responder(env, quien, msg); }
+    catch { return rpcError(msg.id ?? null, -32603, 'internal error'); }
     return reply === null ? new Response(null, { status: 202, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } }) : json(reply);
   },
 };
