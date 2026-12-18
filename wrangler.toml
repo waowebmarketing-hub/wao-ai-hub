@@ -1,0 +1,15 @@
+name = "wao-mesa-mcp"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+# Sin registros de acceso: la llave de cada IA puede ir en la URL.
+[observability]
+enabled = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "wao-mesa-mcp"
+database_id = "REEMPLAZAR_CON_EL_ID_QUE_DA_wrangler_d1_create"
+
+# Secretos (los pone el propietario, nunca van en este archivo ni en Drive):
+#   KEY_CLAUDE, KEY_RUMI, KEY_GEMINI  (distintas entre si, 24+ caracteres)
