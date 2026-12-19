@@ -34,23 +34,31 @@ con `POST /mcp`, segun lo que permita el conector de cada IA; si el conector dej
 Bearer evita que la llave viaje en la URL. La llave nunca va en chat, Drive ni GitHub.
 
 ## Actualizar a 1.2.0: ChatGPT en la mesa (solo el propietario, en este orden)
+El orden importa: el secreto va primero y el merge va despues de la migracion, porque
+mergear a `main` despliega solo (Workers Builds); no hay un despliegue manual aparte.
 0. **Confirmar primero el plan de ChatGPT**: verificar en la web de ChatGPT que su plan permite
    conectores MCP personalizados. Si no lo permite, no seguir: sin conector no hay mesa para
    ChatGPT y no vale la pena migrar ni desplegar.
-1. **Pausa de escrituras**: avisar al equipo que nadie escriba en la mesa (nadie dice
-   "Open Drive") desde que empieza la migracion hasta terminar la prueba del paso 7. Es una
-   ventana corta; una escritura en medio de la reconstruccion de tablas podria perderse o
-   chocar con ella. Las lecturas de `/version` no importan.
-2. `npx wrangler secret put KEY_CHATGPT` con un valor nuevo, distinto de las otras tres, de 24
-   o mas caracteres, creado por usted. No va en chat, Drive ni GitHub. El worker 1.1.0 ignora
-   una llave extra, asi que este paso no rompe nada.
-3. Punto de restauracion de D1 (Time Travel) y exportacion de la base `wao-ai-hub`.
-4. `npx wrangler d1 execute wao-ai-hub --remote --file scripts/migracion-chatgpt.sql`
+1. **Secreto primero**: `npx wrangler secret put KEY_CHATGPT` con un valor nuevo, distinto de
+   las otras tres, de 24 o mas caracteres, creado por usted (o el mismo secreto puesto en el
+   panel de Cloudflare, worker `wao-ai-hub`, tipo Secret). No va en chat, Drive ni GitHub.
+   El worker 1.1.0 ignora una llave extra, asi que este paso no rompe nada; y tiene que estar
+   puesto antes del merge, porque si falta cuando 1.2.0 despliega, toda la mesa responde 503.
+2. **Pausa de escrituras**: avisar al equipo que nadie escriba en la mesa (nadie dice
+   "Open Drive") desde este paso hasta terminar la prueba del paso 7. Es una ventana corta;
+   una escritura en medio de la reconstruccion de tablas podria perderse o chocar con ella.
+   Las lecturas de `/version` no importan.
+3. **Punto de restauracion**: Time Travel de D1 y exportacion de la base `wao-ai-hub`,
+   con la pausa ya puesta, para que el punto guardado sea el estado exacto antes de migrar.
+4. **Migracion**: `npx wrangler d1 execute wao-ai-hub --remote --file scripts/migracion-chatgpt.sql`
    (una sola vez; reconstruye `tareas` y `entradas` con el CHECK de cuatro IAs conservando
    datos, ids, indice de idempotencia y triggers. La base migrada es compatible hacia atras:
-   el worker 1.1.0 sigue funcionando sobre ella).
-5. `npx wrangler deploy` (si falta `KEY_CHATGPT` en este momento, toda la mesa responde 503:
-   por eso el paso 2 va antes que el despliegue).
+   el worker 1.1.0 sigue funcionando sobre ella, asi que la mesa no se cae entre este paso
+   y el merge).
+5. **Revisiones y si final, y recien ahi el merge**: Claude revisa, Rumi revision completa,
+   Gemini auditoria profunda, y el propietario da su si final nombrando el PR. Solo con ese
+   si se mergea a `main`, y ese merge es el despliegue: Workers Builds publica 1.2.0 solo,
+   sin `wrangler deploy` manual. No mergear antes de los pasos 1 a 4.
 6. Crear en ChatGPT el conector personalizado con la URL
    `https://wao-ai-hub.<su-cuenta>.workers.dev/mcp/<su llave>`, o con `POST /mcp` y
    `Authorization: Bearer <su llave>` si su conector permite encabezados.
@@ -58,14 +66,22 @@ Bearer evita que la llave viaje en la URL. La llave nunca va en chat, Drive ni G
    firmada `ChatGPT` y que las demas la ven como cita. Recien ahi se levanta la pausa.
 
 ### Si algo sale mal (rollback)
-- Falla antes del paso 5: la mesa sigue con el worker 1.1.0, que funciona sobre la base
-  migrada; no hay que restaurar nada. Solo si la migracion misma dejo la base mal se restaura
-  el punto de Time Travel del paso 3 (con la pausa de escrituras todavia puesta).
-- Falla despues de desplegar 1.2.0: volver a desplegar el worker 1.1.0. La base migrada le
-  sirve igual y `KEY_CHATGPT` queda ignorada; las entradas ya firmadas `ChatGPT` quedan en el
-  historial como cita de otra IA, no se borran. Despues se corrige y se repite desde el paso 5.
-- Si toda la mesa responde 503 tras el despliegue, casi seguro falta `KEY_CHATGPT` o quedo
-  igual a otra llave: revisar el paso 2 antes de tocar la base.
+- Falla antes del merge (paso 5): la mesa sigue con el worker 1.1.0, que funciona sobre la
+  base migrada; no hay que restaurar nada. Solo si la migracion misma dejo la base mal se
+  restaura el punto de Time Travel del paso 3 (con la pausa de escrituras todavia puesta).
+- Falla despues del merge: volver a desplegar el worker 1.1.0. La base migrada le sirve
+  igual y `KEY_CHATGPT` queda ignorada; las entradas ya firmadas `ChatGPT` quedan en el
+  historial como cita de otra IA, no se borran. Despues se corrige y se repite desde el
+  paso 5 (si final y merge de nuevo).
+- **Turno trabado en ChatGPT**: el worker 1.1.0 no conoce a ChatGPT, asi que si el turno
+  quedo en `ChatGPT` y se revierte a 1.1.0, nadie puede pasar ese turno con `marcar_termine`
+  y la mesa queda trabada en ese turno. Antes de revertir, con 1.2.0 todavia vivo, pasar el
+  turno a Claude, Rumi o Gemini. Si ya se revirtio con el turno en `ChatGPT`, el propietario
+  lo destraba a mano en D1:
+  `npx wrangler d1 execute wao-ai-hub --remote --command "UPDATE tareas SET turno_de='Claude' WHERE estado='EN ANALISIS' AND turno_de='ChatGPT'"`
+  y despues se verifica con `ver_turno`.
+- Si toda la mesa responde 503 tras el merge, casi seguro falta `KEY_CHATGPT` o quedo
+  igual a otra llave: revisar el paso 1 antes de tocar la base.
 
 ## Poner en marcha desde cero (solo el propietario)
 1. Crear el repo y subir estos archivos.
