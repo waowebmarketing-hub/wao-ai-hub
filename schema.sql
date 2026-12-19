@@ -5,7 +5,7 @@ CREATE TABLE tareas (
   titulo      TEXT NOT NULL,
   estado      TEXT NOT NULL CHECK (estado IN ('PROPUESTA','EN ANÁLISIS','ESPERANDO AL PROPIETARIO','EN CONSTRUCCIÓN','EN REVISIÓN','CERRADA')),
   ronda       INTEGER NOT NULL DEFAULT 1 CHECK (ronda IN (1, 2)),
-  turno_de    TEXT NOT NULL DEFAULT 'NINGUNO' CHECK (turno_de IN ('Claude','Rumi','Gemini','Propietario','NINGUNO')),
+  turno_de    TEXT NOT NULL DEFAULT 'NINGUNO' CHECK (turno_de IN ('Claude','Rumi','Gemini','ChatGPT','Propietario','NINGUNO')),
   version     INTEGER NOT NULL DEFAULT 0,
   actualizado TEXT NOT NULL
 );
@@ -14,7 +14,7 @@ CREATE TABLE tareas (
 CREATE TABLE entradas (
   id       INTEGER PRIMARY KEY AUTOINCREMENT,
   tarea_id TEXT NOT NULL REFERENCES tareas (id),
-  autor    TEXT NOT NULL CHECK (autor IN ('Claude','Rumi','Gemini')),
+  autor    TEXT NOT NULL CHECK (autor IN ('Claude','Rumi','Gemini','ChatGPT')),
   tipo     TEXT NOT NULL CHECK (tipo IN ('seccion','termine')),
   texto    TEXT NOT NULL,
   creado   TEXT NOT NULL,

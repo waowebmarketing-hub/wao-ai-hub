@@ -12,4 +12,4 @@ database_name = "wao-ai-hub"
 database_id = "42247f1a-37b1-4bc6-8e5f-8f51db47ffa7"
 
 # Secretos (los pone el propietario, nunca van en este archivo ni en Drive):
-#   KEY_CLAUDE, KEY_RUMI, KEY_GEMINI  (distintas entre si, 24+ caracteres)
+#   KEY_CLAUDE, KEY_RUMI, KEY_GEMINI, KEY_CHATGPT  (distintas entre si, 24+ caracteres)
