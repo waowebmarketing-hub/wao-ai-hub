@@ -13,17 +13,27 @@
 -- definidas en Puerta A (revision directa de Rumi del codigo/SQL/tests y auditoria
 -- directa de ChatGPT del HEAD vigente, segun decision expresa del propietario), y las
 -- puertas previas B/C, incluido el si de merge del propietario nombrando este PR.
--- Luego, y solo si se demuestra antes una ruta de recuperacion
--- ejecutable para esta D1 sin crear otra base, el propietario ordena la pausa de
--- escrituras, captura y verifica el respaldo/linea base y da un SI separado y expreso
--- para ejecutar ESTA migracion. Despues se hacen todas las verificaciones posteriores
--- con la pausa activa, solo entonces puede ocurrir el merge (que despliega por Workers
--- Builds). El si de merge no autoriza la migracion y el si de migracion no autoriza
--- el merge. Decision #482 vigente: no staging, no borrar D1, no abrir cupo.
+-- La revision de solo lectura del 2026-12-20 identifico Time Travel disponible
+-- para la D1 existente wao-ai-hub (backend production) y bookmarks devueltos por
+-- Cloudflare. Antes de cualquier migracion, volver a verificar bookmark vigente,
+-- ventana de retencion y restauracion disponible sobre ESTA misma D1. La retencion
+-- depende del plan (7 dias Free / 30 dias Paid segun documentacion); el plan de la
+-- cuenta no quedo confirmado. Restaurar es destructivo: sustituye el estado actual
+-- por el del bookmark y puede perder escrituras posteriores; requiere pausa y decision
+-- expresa del propietario. Esta ruta fue identificada, no ensayada: no prueba rollback
+-- ni atomicidad de esta migracion y no cierra F-04.
+-- Luego, y solo si se demuestra antes una ruta de recuperacion ejecutable para esta
+-- D1 sin crear otra base, el propietario ordena la pausa de escrituras, captura y
+-- verifica respaldo/linea base y da un SI separado y expreso para ejecutar ESTA
+-- migracion. Despues se hacen las verificaciones posteriores con la pausa activa,
+-- solo entonces puede ocurrir el merge (que despliega por Workers Builds). El si de
+-- merge no autoriza la migracion y el si de migracion no autoriza el merge.
+-- Decision #482 vigente: no staging, no borrar D1, no abrir cupo.
 -- Si falla apply o una comprobacion posterior, no inferir que la base sigue en 1.3.0
 -- por la mera presencia de entradas y sus objetos: consultar d1_migrations y comparar
 -- esquema, filas, secuencia, indices y triggers con la linea base. No reintentar.
--- Si no hay recuperacion verificada para esta D1, no iniciar la migracion.
+-- Si la restauracion in-place deja de estar disponible o no se puede verificar,
+-- no iniciar la migracion.
 -- La base migrada esta diseñada para ser compatible hacia atras: el worker 1.3.0
 -- sigue escribiendo sobre ella (los autores viejos siguen validos y la llave extra
 -- KEY_GROK la ignora, le responde 401), sujeto a las comprobaciones reales en D1.
