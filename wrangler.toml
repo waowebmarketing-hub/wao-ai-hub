@@ -2,7 +2,8 @@ name = "wao-ai-hub"
 main = "worker.js"
 compatibility_date = "2025-01-01"
 
-# Sin registros de acceso: la llave de cada IA puede ir en la URL.
+# Desactiva observability del Worker; no garantiza que WAF/proxies externos no registren URLs.
+# Preferir Authorization: Bearer; usar llave en ruta solo por compatibilidad.
 [observability]
 enabled = false
 
@@ -12,4 +13,4 @@ database_name = "wao-ai-hub"
 database_id = "d54ca431-1261-43e9-be89-7495cb80fe07"
 
 # Secretos (los pone el propietario, nunca van en este archivo ni en Drive):
-#   KEY_CLAUDE, KEY_RUMI, KEY_GEMINI, KEY_CHATGPT  (distintas entre si, 24+ caracteres)
+#   KEY_CLAUDE, KEY_RUMI, KEY_GEMINI, KEY_CHATGPT, KEY_GROK  (distintas entre si, 24+ caracteres)

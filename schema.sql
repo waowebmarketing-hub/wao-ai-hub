@@ -14,7 +14,7 @@ CREATE TABLE tareas (
 CREATE TABLE entradas (
   id       INTEGER PRIMARY KEY AUTOINCREMENT,
   tarea_id TEXT NOT NULL REFERENCES tareas (id),
-  autor    TEXT NOT NULL CHECK (autor IN ('Claude','Rumi','Gemini','ChatGPT')),
+  autor    TEXT NOT NULL CHECK (autor IN ('Claude','Rumi','Gemini','ChatGPT','Grok')),
   tipo     TEXT NOT NULL CHECK (tipo IN ('seccion','termine')),
   texto    TEXT NOT NULL,
   creado   TEXT NOT NULL,
