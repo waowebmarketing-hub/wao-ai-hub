@@ -86,8 +86,9 @@ las tres puertas previas.
      captura una copia de respaldo y que, si una migracion falla, se revierte esa migracion.
      Para `d1 execute --file` (<https://developers.cloudflare.com/d1/best-practices/import-export-data/>)
      no documenta atomicidad ni que pasa si el archivo falla a mitad. Eso es lo que dicen los
-     documentos: **ni la atomicidad ni el rollback se han probado aqui ni en D1**, y no se
-     debe dar ninguno por demostrado hasta la validacion de staging de mas abajo.
+     documentos: **ni la atomicidad ni el rollback se han probado aqui ni en D1**. La
+     decision vigente del propietario es omitir staging; por tanto, no se debe presentar
+     esa validacion futura como requisito ni como evidencia disponible.
    - **Lo que la migracion comprueba sola**: antes de borrar la tabla vieja compara numero de
      filas, contenido fila a fila, entradas sin su tarea y secuencia. Si algo no cuadra, el
      archivo se detiene con `entradas_vieja` todavia intacta. No depende de
@@ -160,25 +161,18 @@ Que prueba cada cosa:
 - **D1 (documentacion de Cloudflare, no probado aqui)**: `defer_foreign_keys = off` descarta
   violaciones pendientes y `migrations apply` revierte la migracion que falla.
 
-### Validacion pendiente en D1 de staging (NO ejecutada)
-Necesita autorizacion expresa del propietario para crear la D1 de staging. Antes de cualquier
-migracion en produccion:
-1. Crear una D1 de staging con nombre e ID inequivocamente distintos de `wao-ai-hub`. Nunca usar el
-   binding ni el `database_id` de produccion.
-2. Cargar una copia sanitizada del esquema 1.3.0 y datos sinteticos con huecos de ids, secuencia
-   mayor que el id maximo, filas tipo `termine`, claves de idempotencia nulas y no nulas y varias tareas.
-3. Capturar antes: conteos por tabla, autor y tipo, todas las filas, `sqlite_sequence`, indices,
-   triggers y `PRAGMA foreign_key_check`.
-4. Aplicar con `migrations apply` solo en staging y verificar despues: datos e ids identicos,
-   secuencia conservada y siguiente id no reutilizado, el CHECK acepta Grok y rechaza un autor
-   desconocido, el indice de idempotencia se comporta igual, los dos triggers siguen activos, no
-   quedan `entradas_vieja` ni `migracion_guardia`, `foreign_key_check` vacio y `quick_check` en `ok`.
-5. Provocar un fallo en una copia descartable de staging (un SQL de prueba aparte que falle despues
-   de una operacion destructiva intermedia, nunca el archivo real sobre produccion) y confirmar que
-   esquema, filas, secuencia, indices y triggers quedan identicos al estado previo. Si el rollback
-   no se puede demostrar, no ejecutar en D1 real y escribir un procedimiento de restauracion explicito.
-6. Registrar la version exacta de Wrangler, los comandos, la salida completa y los hashes del SQL y de
-   la exportacion, y pedir revision independiente a Rumi y Gemini antes de cualquier paso real.
+### Referencia opcional: posible validacion futura en D1 de staging (NO ejecutada)
+**Estado vigente — decisión del propietario, mesa #482:** no crear una D1 de staging por el límite de 10 bases y para evitar gasto. No se borra ni se modifica ninguna D1. Esta sección es solo una referencia técnica para el caso de que el propietario cambie esa decisión en el futuro; no es una tarea activa, no es una puerta pendiente de este PR y no es un requisito previo de la activación descrita arriba.
+
+La migración no se ha ejecutado ni validado en D1 remoto. Las pruebas SQLite locales y el CI no demuestran el comportamiento de `migrations apply`, la atomicidad ni el rollback en D1. Omitir staging no convierte esas propiedades en verificadas: antes de una migración real siguen siendo obligatorios el respaldo fresco verificado, la pausa, la autorización específica del propietario para migrar, las comprobaciones posteriores y tener un procedimiento de restauración listo. El propietario puede decidir no continuar si considera insuficiente la evidencia disponible.
+
+**Solo si el propietario revoca expresamente la decisión #482 y autoriza una prueba futura**, este sería un plan de referencia, que requeriría revisión y autorización propias antes de ejecutarse:
+1. Crear una D1 de staging con nombre e ID inequívocamente distintos de `wao-ai-hub`. Nunca usar el binding ni el `database_id` de producción.
+2. Cargar una copia sanitizada del esquema 1.3.0 y datos sintéticos con huecos de ids, secuencia mayor que el id máximo, filas tipo `termine`, claves de idempotencia nulas y no nulas y varias tareas.
+3. Capturar antes: conteos por tabla, autor y tipo, todas las filas, `sqlite_sequence`, índices, triggers y `PRAGMA foreign_key_check`.
+4. Aplicar con `migrations apply` solo en staging y verificar después: datos e ids idénticos, secuencia conservada y siguiente id no reutilizado, el CHECK acepta Grok y rechaza un autor desconocido, el índice de idempotencia se comporta igual, los dos triggers siguen activos, no quedan `entradas_vieja` ni `migracion_guardia`, `foreign_key_check` vacío y `quick_check` en `ok`.
+5. Provocar un fallo en una copia descartable de staging (un SQL de prueba aparte que falle después de una operación destructiva intermedia, nunca el archivo real sobre producción) y confirmar que esquema, filas, secuencia, índices y triggers quedan idénticos al estado previo. Si el rollback no se puede demostrar, no ejecutar en D1 real y escribir un procedimiento de restauración explícito.
+6. Registrar la versión exacta de Wrangler, los comandos, la salida completa y los hashes del SQL y de la exportación, y pedir revisión independiente a Rumi y Gemini antes de considerar cualquier migración de producción.
 
 ## Rotar una llave
 `wrangler secret put KEY_<IA>` con un valor nuevo (24 a 256 caracteres, distinto de las otras cuatro) y cambiar la URL o el encabezado Bearer del conector de esa IA. La llave vieja deja de servir en cuanto el secreto nuevo entra.
