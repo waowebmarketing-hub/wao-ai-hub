@@ -1,11 +1,11 @@
-// wao-mesa-mcp 1.3.0 - mesa MCP de WAO AI HUB (HUB-0005).
-// Buzon compartido de tareas para Claude, Rumi, Gemini y ChatGPT. No despierta a nadie, no autoriza nada,
+// wao-mesa-mcp 1.4.0 - mesa MCP de WAO AI HUB (HUB-0005).
+// Buzon compartido de tareas para Claude, Rumi, Gemini, ChatGPT y Grok. No despierta a nadie, no autoriza nada,
 // no guarda credenciales de produccion ni datos de clientes. Una llave por IA; quien escribe se
 // deduce de la llave, nunca del texto. Historial de solo agregar.
 
-const VERSION = 'wao-mesa-mcp-1.3.0';
+const VERSION = 'wao-mesa-mcp-1.4.0';
 const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
-const LLAVES = { KEY_CLAUDE: 'Claude', KEY_RUMI: 'Rumi', KEY_GEMINI: 'Gemini', KEY_CHATGPT: 'ChatGPT' };
+const LLAVES = { KEY_CLAUDE: 'Claude', KEY_RUMI: 'Rumi', KEY_GEMINI: 'Gemini', KEY_CHATGPT: 'ChatGPT', KEY_GROK: 'Grok' };
 const EN_ANALISIS = 'EN ANÁLISIS';
 const MIN_LLAVE = 24;
 const MAX_LLAVE = 256;
@@ -40,7 +40,7 @@ function configurado(env) {
   return Boolean(env.DB) && llaves.every((l) => typeof l === 'string' && l.length >= MIN_LLAVE && l.length <= MAX_LLAVE) && new Set(llaves).size === llaves.length;
 }
 
-// Compara con las cuatro llaves sin cortar antes, para no filtrar cual acerto por tiempo.
+// Compara con las cinco llaves sin cortar antes, para no filtrar cual acerto por tiempo.
 async function quienEs(env, llave) {
   const h = await hash(llave);
   let quien = null;
