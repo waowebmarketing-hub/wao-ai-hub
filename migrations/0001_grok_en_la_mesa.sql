@@ -9,14 +9,23 @@
 -- de idempotencia y los dos triggers de solo agregar. tareas no se toca: desde 1.3.0
 -- no tiene columna de autor ni de turno, y ninguna tabla referencia a entradas.
 --
--- Orden (README, "Actualizar a 1.4.0"): KEY_GROK creada (ya puesta por el
--- propietario el 2026-12-20), pausa de escrituras del equipo, punto de restauracion
--- y exportacion, ESTA migracion, verificacion posterior, revisiones y si final del
--- propietario nombrando el PR, y recien ahi el merge (merge = despliegue por Workers
--- Builds). La base migrada es compatible hacia atras: el worker 1.3.0 sigue escribiendo
--- sobre ella (los autores viejos siguen validos y la llave extra KEY_GROK la ignora, le
--- responde 401), asi que si el despliegue falla se puede volver al worker viejo sin
--- restaurar la base. Instalacion nueva: schema.sql ya trae cinco autores, no se aplica.
+-- Orden (README, "Actualizar a 1.4.0"): primero las revisiones independientes
+-- del HEAD exacto y las puertas previas A/B/C, incluido el si de merge del propietario
+-- nombrando este PR. Luego, y solo si se demuestra antes una ruta de recuperacion
+-- ejecutable para esta D1 sin crear otra base, el propietario ordena la pausa de
+-- escrituras, captura y verifica el respaldo/linea base y da un SI separado y expreso
+-- para ejecutar ESTA migracion. Despues se hacen todas las verificaciones posteriores
+-- con la pausa activa; solo entonces puede ocurrir el merge (que despliega por Workers
+-- Builds). El si de merge no autoriza la migracion y el si de migracion no autoriza
+-- el merge. Decision #482 vigente: no staging, no borrar D1, no abrir cupo.
+-- Si falla apply o una comprobacion posterior, no inferir que la base sigue en 1.3.0
+-- por la mera presencia de entradas y sus objetos: consultar d1_migrations y comparar
+-- esquema, filas, secuencia, indices y triggers con la linea base. No reintentar.
+-- Si no hay recuperacion verificada para esta D1, no iniciar la migracion.
+-- La base migrada esta diseñada para ser compatible hacia atras: el worker 1.3.0
+-- sigue escribiendo sobre ella (los autores viejos siguen validos y la llave extra
+-- KEY_GROK la ignora, le responde 401), sujeto a las comprobaciones reales en D1.
+-- Instalacion nueva: schema.sql ya trae cinco autores, no se aplica.
 --
 -- Verificaciones (F-04a):
 -- 1. NO se apaga defer_foreign_keys al final. Cloudflare documenta que ponerlo en off
