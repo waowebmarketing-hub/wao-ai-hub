@@ -48,8 +48,8 @@ las tres puertas previas.
   del propietario, para este PR #5 la Puerta A se satisface con la revision directa de codigo,
   SQL y pruebas de Rumi sobre el head `76f94f9377d6a1a0fdb3ccfc99df44bf433282a4`,
   mas la auditoria forense directa de ChatGPT sobre el head de codigo
-  `7164936b029f4bf642595a861061ce4860204b37`. ChatGPT verifico que los dos commits
-  posteriores hasta el head documental `f28f933512a86c35ce892370af43552131410326`
+  `7164936b029f4bf642595a861061ce4860204b37`. ChatGPT verifico que los tres commits
+  posteriores hasta el head documental vigente `64c44385914da4613fa33fe0434895c72509e250`
   solo modifican README.md y comentarios SQL; no cambian logica ejecutable de Worker,
   schema, pruebas ni sentencias ejecutables de la migracion. Si cambia cualquier codigo
   runtime, schema, pruebas o sentencia SQL ejecutable, ambos revisores deben inspeccionar
