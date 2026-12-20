@@ -5,12 +5,12 @@ CREATE TABLE tareas (
   titulo      TEXT NOT NULL,
   estado      TEXT NOT NULL CHECK (estado IN ('PROPUESTA','EN ANÁLISIS','ESPERANDO AL PROPIETARIO','EN CONSTRUCCIÓN','EN REVISIÓN','CERRADA')),
   ronda       INTEGER NOT NULL DEFAULT 1 CHECK (ronda IN (1, 2)),
-  turno_de    TEXT NOT NULL DEFAULT 'NINGUNO' CHECK (turno_de IN ('Claude','Rumi','Gemini','ChatGPT','Propietario','NINGUNO')),
   version     INTEGER NOT NULL DEFAULT 0,
   actualizado TEXT NOT NULL
 );
 
--- Historial de solo agregar: cada seccion firmada y cada "termine" es una fila. Nadie edita ni borra.
+-- Historial de solo agregar: cada seccion firmada es una fila. Nadie edita ni borra.
+-- tipo conserva "termine" solo para leer el historial anterior a 1.3.0; el worker ya no crea esas filas.
 CREATE TABLE entradas (
   id       INTEGER PRIMARY KEY AUTOINCREMENT,
   tarea_id TEXT NOT NULL REFERENCES tareas (id),

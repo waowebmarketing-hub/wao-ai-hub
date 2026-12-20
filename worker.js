@@ -1,12 +1,11 @@
-// wao-mesa-mcp 1.2.0 - mesa MCP de WAO AI HUB (HUB-0005).
+// wao-mesa-mcp 1.3.0 - mesa MCP de WAO AI HUB (HUB-0005).
 // Buzon compartido de tareas para Claude, Rumi, Gemini y ChatGPT. No despierta a nadie, no autoriza nada,
 // no guarda credenciales de produccion ni datos de clientes. Una llave por IA; quien escribe se
 // deduce de la llave, nunca del texto. Historial de solo agregar.
 
-const VERSION = 'wao-mesa-mcp-1.2.0';
+const VERSION = 'wao-mesa-mcp-1.3.0';
 const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const LLAVES = { KEY_CLAUDE: 'Claude', KEY_RUMI: 'Rumi', KEY_GEMINI: 'Gemini', KEY_CHATGPT: 'ChatGPT' };
-const TURNOS = ['Claude', 'Rumi', 'Gemini', 'ChatGPT', 'Propietario', 'NINGUNO'];
 const EN_ANALISIS = 'EN ANÁLISIS';
 const MIN_LLAVE = 24;
 const MAX_LLAVE = 256;
@@ -86,7 +85,7 @@ const TOOLS = [
   },
   {
     name: 'leer_estado',
-    description: 'Lista las tareas con estado, ronda, de quien es el turno y version.',
+    description: 'Lista las tareas con estado, ronda y version. No hay turno: cada IA ejecuta la tarea que el propietario le asigna por escrito.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
@@ -105,26 +104,6 @@ const TOOLS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
-  {
-    name: 'marcar_termine',
-    description: 'Dice que terminaste tu parte y pasa el turno. Solo si el turno es tuyo.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        tarea_id: { type: 'string', minLength: 1, maxLength: 40 },
-        siguiente: { type: 'string', enum: TURNOS },
-      },
-      required: ['tarea_id', 'siguiente'],
-      additionalProperties: false,
-    },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  },
-  {
-    name: 'ver_turno',
-    description: 'Dice de quien es el turno en la tarea EN ANALISIS y si es tuyo.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  },
 ];
 
 function validar(schema, args) {
@@ -141,7 +120,6 @@ function validar(schema, args) {
       continue;
     }
     if (typeof a[k] !== 'string') return `${k} debe ser texto`;
-    if (p.enum && !p.enum.includes(a[k])) return `${k} no valido`;
     if (p.minLength && a[k].trim().length < p.minLength) return `${k} vacio`;
     if (p.maxLength && a[k].length > p.maxLength) return `${k} demasiado largo`;
   }
@@ -154,8 +132,6 @@ const cita = (t) => t.split('\n').map((l) => `> ${l}`).join('\n');
 // Orden por el numero del id (HUB-10 despues de HUB-9), no lexicografico: con ids sin ceros
 // a la izquierda, ORDER BY id pondria HUB-9 por encima de HUB-10.
 const ORDEN_ID = "CAST(substr(id, instr(id, '-') + 1) AS INTEGER)";
-const enAnalisis = (env) =>
-  env.DB.prepare(`SELECT * FROM tareas WHERE estado = ? ORDER BY ${ORDEN_ID} DESC, id DESC LIMIT 1`).bind(EN_ANALISIS).first();
 const yaEscrita = (env, tareaId, autor, llave) =>
   env.DB.prepare('SELECT id FROM entradas WHERE tarea_id = ? AND autor = ? AND idempotency_key = ?')
     .bind(tareaId, autor, llave).first();
@@ -206,19 +182,14 @@ async function ejecutar(env, quien, nombre, args) {
         : (hayMas ? `Quedan entradas: continua con desde_id=${filas[filas.length - 1].id}.` : '');
       return ok([
         `TAREA ${t.id}: ${t.titulo}`,
-        `Estado: ${t.estado} | ronda ${t.ronda} | turno de: ${t.turno_de} | version ${t.version}`,
+        `Estado: ${t.estado} | ronda ${t.ronda} | version ${t.version}`,
         `Entradas: mostrando ${filas.length} de ${total}.${nota ? ` ${nota}` : ''}`,
         '', ...partes,
       ].join('\n'));
     }
     case 'leer_estado': {
-      const { results } = await env.DB.prepare(`SELECT id, titulo, estado, ronda, turno_de, version FROM tareas ORDER BY ${ORDEN_ID}, id`).all();
+      const { results } = await env.DB.prepare(`SELECT id, titulo, estado, ronda, version FROM tareas ORDER BY ${ORDEN_ID}, id`).all();
       return ok(JSON.stringify(results));
-    }
-    case 'ver_turno': {
-      const t = await enAnalisis(env);
-      if (!t) return ok('No hay tarea EN ANALISIS.');
-      return ok(JSON.stringify({ tarea_id: t.id, turno_de: t.turno_de, es_tu_turno: t.turno_de === quien, version: t.version }));
     }
     case 'escribir_mi_seccion': {
       const llave = a.idempotency_key ?? null;
@@ -257,47 +228,6 @@ async function ejecutar(env, quien, nombre, args) {
       }
       invalidarCacheVersion();
       return ok(`Escrito en tu seccion de ${a.tarea_id}, firmado como ${quien}.`);
-    }
-    case 'marcar_termine': {
-      if (a.siguiente === quien) return fallo('El turno debe pasar a otro.');
-      const previa = await env.DB.prepare('SELECT estado, turno_de, version FROM tareas WHERE id = ?').bind(a.tarea_id).first();
-      if (!previa) return fallo('La tarea no existe.');
-      if (previa.estado !== EN_ANALISIS) return fallo('La tarea no esta EN ANALISIS.');
-      if (previa.turno_de !== quien) return fallo(`No es tu turno: el turno es de ${previa.turno_de}.`);
-      const ahora = new Date().toISOString();
-      const texto = `${quien} termino su parte; el turno pasa a ${a.siguiente}.\nFirmado: ${quien} (${ahora.slice(0, 10)})`;
-      // Todo en un batch atomico y condicional: el turno solo pasa si sigue siendo de quien
-      // llama y la version no cambio desde la lectura previa, y la entrada de historial solo
-      // entra si ese paso ocurrio (la fila quedo con el turno, la version y la hora de este
-      // paso, y aun no existe esa entrada). Sin la guarda de version, una escritura
-      // concurrente entre la lectura y el batch dejaria pasar el turno perdiendo la entrada
-      // 'termine' y la subida de meta. Dos peticiones a la vez: una pasa el turno y la otra
-      // no duplica historial.
-      const pasoEste = 'EXISTS (SELECT 1 FROM tareas WHERE id = ? AND turno_de = ? AND version = ? AND actualizado = ?)';
-      const resultados = await env.DB.batch([
-        env.DB.prepare(
-          'UPDATE tareas SET turno_de = ?, version = version + 1, actualizado = ? WHERE id = ? AND estado = ? AND turno_de = ? AND version = ?')
-          .bind(a.siguiente, ahora, a.tarea_id, EN_ANALISIS, quien, previa.version),
-        env.DB.prepare(
-          `INSERT INTO entradas (tarea_id, autor, tipo, texto, creado)
-           SELECT ?, ?, 'termine', ?, ? WHERE ${pasoEste}
-             AND NOT EXISTS (SELECT 1 FROM entradas WHERE tarea_id = ? AND autor = ? AND tipo = 'termine' AND creado = ?)`)
-          .bind(a.tarea_id, quien, texto, ahora, a.tarea_id, a.siguiente, previa.version + 1, ahora, a.tarea_id, quien, ahora),
-        env.DB.prepare(
-          `UPDATE meta SET valor = valor + 1 WHERE clave = 'version' AND ${pasoEste}
-             AND EXISTS (SELECT 1 FROM entradas WHERE tarea_id = ? AND autor = ? AND tipo = 'termine' AND creado = ?)`)
-          .bind(a.tarea_id, a.siguiente, previa.version + 1, ahora, a.tarea_id, quien, ahora),
-      ]);
-      if (!resultados[0].meta.changes) {
-        const t = await env.DB.prepare('SELECT estado, turno_de, version FROM tareas WHERE id = ?').bind(a.tarea_id).first();
-        if (!t) return fallo('La tarea no existe.');
-        if (t.estado !== EN_ANALISIS) return fallo('La tarea no esta EN ANALISIS.');
-        if (t.turno_de !== quien) return fallo(`No es tu turno: el turno es de ${t.turno_de}.`);
-        if (t.version !== previa.version) return fallo('La tarea cambio mientras se pasaba el turno; reintenta.');
-        return fallo('No se pudo pasar el turno; reintenta.');
-      }
-      invalidarCacheVersion();
-      return ok(`Turno de ${a.tarea_id} pasado a ${a.siguiente}.`);
     }
     default:
       return fallo('Herramienta desconocida.');
