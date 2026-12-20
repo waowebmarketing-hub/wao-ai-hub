@@ -66,13 +66,24 @@ las tres puertas previas.
 2. **Pausa de escrituras** (solo con las puertas previas A, B y C cerradas): avisar al equipo
    que nadie escriba en la mesa desde este paso
    hasta terminar la prueba del paso 7. Las lecturas de `/version` no importan.
-3. **Punto de restauracion**: Time Travel de D1 y exportacion de la base `wao-ai-hub`
-   (`npx wrangler d1 export wao-ai-hub --remote --output <archivo>.sql`; la exportacion
-   bloquea otras peticiones mientras corre, por eso va con la pausa ya puesta), para
-   guardar el estado exacto antes de migrar. El respaldo debe ser fresco (hecho con la pausa ya
-   puesta) y verificarse antes de seguir (que el archivo exista y no este vacio). Anotar tambien el numero de filas de
-   `entradas` y su secuencia (`SELECT count(*) FROM entradas;` y
-   `SELECT seq FROM sqlite_sequence WHERE name = 'entradas';`): despues deben ser iguales.
+3. **Punto de restauracion y preflight de recuperacion**: antes de pausar o migrar,
+   comprobar en la cuenta y en la base de produccion que Time Travel esta habilitado,
+   que el punto de recuperacion requerido sigue dentro de su ventana de retencion y que
+   el procedimiento de restauracion disponible puede recuperar esta base de forma
+   compatible con el mismo binding. No asumir que existe restauracion in-place ni que
+   una exportacion se puede cargar en otra base. Si no se puede demostrar una ruta
+   ejecutable de recuperacion sin crear otra D1, **detener el procedimiento: no migrar**.
+   La decision #482 sigue vigente: no crear staging, no borrar D1 y no cambiar el limite
+   para abrir cupo.
+   
+   Con la ruta de recuperacion verificada, hacer una exportacion fresca de
+   `wao-ai-hub` (`npx wrangler d1 export wao-ai-hub --remote --output <archivo>.sql`;
+   la exportacion bloquea otras peticiones mientras corre, por eso va con la pausa ya
+   puesta). Verificar que el archivo existe, no esta vacio y puede leerse. Capturar
+   tambien, antes de migrar, el conteo y secuencia de `entradas`, el listado completo
+   de objetos relacionados en `sqlite_master`, el estado de `d1_migrations` y una
+   copia/hash verificable de las filas exportadas. Estos datos son la linea base para
+   comparar el estado posterior; un conteo aislado no basta.
 4. **Migracion** (una sola vez, con la pausa puesta y con su propio si del propietario,
    separado del si de merge):
    `npx wrangler d1 migrations apply wao-ai-hub --remote`.
@@ -120,18 +131,27 @@ las tres puertas previas.
    firmada Grok y que las demas IAs la ven como cita. Recien ahi se levanta la pausa.
 
 ### Si algo sale mal (rollback)
-- Falla `migrations apply` o la verificacion posterior: no reintentar ni correr nada mas
-  hasta mirar el estado con la consulta a `sqlite_master` del paso 4. Segun la
-  documentacion D1 revierte la migracion que falla, pero eso no esta probado aqui, asi que
-  se comprueba: si `entradas` existe con sus cuatro objetos y no hay `entradas_vieja` ni
-  `migracion_guardia`, la base sigue como antes. Si falta `entradas`, o queda
-  `entradas_vieja` o `migracion_guardia`, la base esta en un estado intermedio: restaurar el
-  punto del paso 3 con la pausa todavia puesta. Mientras `entradas_vieja` exista, ahi siguen
-  los datos originales completos (la guardia aborta antes de borrarla).
-- Restaurar: Time Travel si entrega un marcador. Si no, la exportacion del paso 3, que se
-  carga en una base D1 nueva. Apuntar el binding a esa base cambia el `database_id` de
-  `wrangler.toml` y lo decide el propietario, no es automatico. Se pierden las entradas
-  escritas despues del respaldo, por eso la pausa.
+- **Si falla `migrations apply`**: mantener la pausa, no reintentar y no ejecutar
+  comandos de escritura. Un error del comando no autoriza a asumir que la base quedo
+  intacta. Consultar `d1_migrations` y comparar el esquema completo, las filas, la
+  secuencia, los indices y los triggers con la linea base capturada en el paso 3.
+  Documentar exactamente si la migracion aparece registrada y que objetos/datos existen.
+- **Si `migrations apply` termina bien pero falla cualquier verificacion posterior**:
+  tratar la base como potencialmente migrada, no como intacta. La presencia de
+  `entradas` y de sus cuatro objetos, o la ausencia de `entradas_vieja` y
+  `migracion_guardia`, **no demuestra** que siga en 1.3.0: ese mismo aspecto puede
+  corresponder a una migracion completada. Mantener la pausa y comparar
+  `d1_migrations`, esquema completo, contenido de filas, conteos, secuencia, indices,
+  triggers y comprobaciones FK con la evidencia previa. No reintentar ni borrar objetos.
+- **Recuperacion**: usar solo el procedimiento de Time Travel que se verifico antes de
+  migrar y que sea aplicable a esta base. La exportacion SQL es una copia de respaldo,
+  pero no constituye por si sola una ruta de restauracion disponible. Bajo la decision
+  #482 y el limite actual de 10 D1, restaurar en una D1 nueva no es una opcion aprobada
+  ni disponible: no crearla, no borrar otra base para hacerle sitio y no cambiar el
+  binding como solucion improvisada. Si Time Travel no ofrece una recuperacion
+  ejecutable y verificada para esta base, detenerse con la mesa pausada y solicitar
+  una decision expresa del propietario; no declarar el rollback listo ni continuar.
+  La restauracion puede perder entradas posteriores al respaldo, por eso la pausa.
 - Migracion bien hecha pero merge pospuesto: la mesa sigue usable con 1.3.0 sobre la base
   migrada (Grok todavia recibe 401 hasta desplegar 1.4.0).
 - Falla despues del merge: se puede volver al worker 1.3.0 sobre la base migrada sin
