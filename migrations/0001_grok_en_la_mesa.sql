@@ -10,8 +10,10 @@
 -- no tiene columna de autor ni de turno, y ninguna tabla referencia a entradas.
 --
 -- Orden (README, "Actualizar a 1.4.0"): primero las revisiones independientes
--- del HEAD exacto y las puertas previas A/B/C, incluido el si de merge del propietario
--- nombrando este PR. Luego, y solo si se demuestra antes una ruta de recuperacion
+-- definidas en Puerta A (revision directa de Rumi del codigo/SQL/tests y auditoria
+-- directa de ChatGPT del HEAD vigente, segun decision expresa del propietario), y las
+-- puertas previas B/C, incluido el si de merge del propietario nombrando este PR.
+-- Luego, y solo si se demuestra antes una ruta de recuperacion
 -- ejecutable para esta D1 sin crear otra base, el propietario ordena la pausa de
 -- escrituras, captura y verifica el respaldo/linea base y da un SI separado y expreso
 -- para ejecutar ESTA migracion. Despues se hacen todas las verificaciones posteriores
