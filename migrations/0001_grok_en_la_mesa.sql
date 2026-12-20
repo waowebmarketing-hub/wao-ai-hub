@@ -17,9 +17,9 @@
 -- para la D1 existente wao-ai-hub (backend production) y bookmarks devueltos por
 -- Cloudflare. Antes de cualquier migracion, volver a verificar bookmark vigente,
 -- ventana de retencion y restauracion disponible sobre ESTA misma D1. La retencion
--- depende del plan (7 dias Free / 30 dias Paid segun documentacion); el plan de la
+-- depende del plan (7 dias Free / 30 dias Paid segun documentacion), el plan de la
 -- cuenta no quedo confirmado. Restaurar es destructivo: sustituye el estado actual
--- por el del bookmark y puede perder escrituras posteriores; requiere pausa y decision
+-- por el del bookmark y puede perder escrituras posteriores, requiere pausa y decision
 -- expresa del propietario. Esta ruta fue identificada, no ensayada: no prueba rollback
 -- ni atomicidad de esta migracion y no cierra F-04.
 -- Luego, y solo si se demuestra antes una ruta de recuperacion ejecutable para esta
