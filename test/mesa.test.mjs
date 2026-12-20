@@ -45,7 +45,7 @@ const llamar = (env, key, body, via = 'path') =>
   worker.fetch(
     new Request(via === 'path' ? `https://x.test/mcp/${key}` : 'https://x.test/mcp', {
       method: 'POST',
-      headers: via === 'header' ? { authorization: `Bearer ${key}` } : {},
+      headers: via === 'header' ? { authorization: `Bearer ${key}` } : via === 'header-spaces' ? { authorization: `Bearer   ${key}   ` } : {},
       body: typeof body === 'string' ? body : JSON.stringify(body),
     }),
     env,
@@ -71,6 +71,7 @@ await t('llave en la ruta y en encabezado funcionan', async () => {
   const { env } = nuevo();
   assert.equal((await llamar(env, K.KEY_RUMI, rpc(1, 'ping'))).status, 200);
   assert.equal((await llamar(env, K.KEY_RUMI, rpc(1, 'ping'), 'header')).status, 200);
+  assert.equal((await llamar(env, K.KEY_RUMI, rpc(1, 'ping'), 'header-spaces')).status, 200);
 });
 await t('sin configurar o con llaves iguales o cortas: 503', async () => {
   const { env } = nuevo();
