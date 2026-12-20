@@ -72,14 +72,25 @@ las tres puertas previas.
 1. **Secreto**: `KEY_GROK` ya puesta por el propietario el 2026-12-20 en el worker
    `wao-ai-hub` (24 a 256 caracteres, distinta de las otras cuatro, nunca en chat,
    Drive ni GitHub). El worker 1.3.0 todavia vivo ignora una llave extra: no rompe nada.
-2. **Preflight de recuperacion (antes de pausar)**: comprobar en la cuenta y en la
-   base de produccion que Time Travel esta habilitado, que el punto de recuperacion
-   requerido sigue dentro de su ventana de retencion y que el procedimiento disponible
-   puede recuperar esta base de forma compatible con el mismo binding. No asumir que
-   existe restauracion in-place ni que una exportacion se puede cargar en otra base.
-   Si no se puede demostrar una ruta ejecutable de recuperacion sin crear otra D1,
-   **detener el procedimiento: no pausar ni migrar**. La decision #482 sigue vigente:
-   no crear staging, no borrar D1 y no cambiar el limite para abrir cupo.
+2. **Preflight de recuperacion (antes de pausar)**: la revision de solo lectura del
+   2026-12-20 confirmo en Cloudflare que la D1 existente `wao-ai-hub` usa el backend
+   `production`, que Time Travel esta disponible para esa base y que Cloudflare devolvio
+   bookmarks actual e historico. Esto identifica una ruta de recuperacion **in-place**
+   sobre la misma D1; no requiere crear staging ni otra base. No guardar bookmarks
+   dinamicos en GitHub ni tratarlos como permanentes: inmediatamente antes de cualquier
+   migracion, el propietario debe obtener un bookmark reciente, confirmar que sigue
+   dentro de la ventana de retencion y verificar que la accion de restauracion para
+   esa misma base esta disponible. La retencion depende del plan (la documentacion
+   indica 7 dias en Workers Free y 30 dias en Workers Paid); el plan de esta cuenta
+   no quedo confirmado. La restauracion sustituye el estado de la base por el estado
+   del bookmark, por lo que puede perder todas las escrituras posteriores al punto
+   elegido e interrumpir consultas/transacciones en curso. Por eso requiere pausa de
+   escrituras y una decision expresa del propietario. Si no se puede verificar justo
+   antes una ruta ejecutable para restaurar esta D1, **detener el procedimiento: no
+   pausar ni migrar**. La decision #482 sigue vigente: no crear staging, no borrar D1
+   y no cambiar el limite para abrir cupo. La disponibilidad de Time Travel identifica
+   la ruta, pero no demuestra que una restauracion se haya ensayado ni valida la
+   atomicidad o el rollback de esta migracion.
 3. **Pausa y respaldo** (solo con las puertas previas A/B/C cerradas y el preflight
    aprobado): avisar al equipo que nadie escriba en la mesa desde este paso hasta
    terminar la prueba del paso 7. Las lecturas de `/version` no importan. Con la pausa
@@ -150,15 +161,23 @@ las tres puertas previas.
   corresponder a una migracion completada. Mantener la pausa y comparar
   `d1_migrations`, esquema completo, contenido de filas, conteos, secuencia, indices,
   triggers y comprobaciones FK con la evidencia previa. No reintentar ni borrar objetos.
-- **Recuperacion**: usar solo el procedimiento de Time Travel que se verifico antes de
-  migrar y que sea aplicable a esta base. La exportacion SQL es una copia de respaldo,
-  pero no constituye por si sola una ruta de restauracion disponible. Bajo la decision
-  #482 y el limite actual de 10 D1, restaurar en una D1 nueva no es una opcion aprobada
-  ni disponible: no crearla, no borrar otra base para hacerle sitio y no cambiar el
-  binding como solucion improvisada. Si Time Travel no ofrece una recuperacion
-  ejecutable y verificada para esta base, detenerse con la mesa pausada y solicitar
-  una decision expresa del propietario; no declarar el rollback listo ni continuar.
-  La restauracion puede perder entradas posteriores al respaldo, por eso la pausa.
+- **Recuperacion in-place por Time Travel**: la revision de solo lectura del
+  2026-12-20 identifico Time Travel disponible para la D1 existente `wao-ai-hub`
+  (backend `production`) y bookmarks devueltos por Cloudflare. Si una verificacion
+  inmediatamente anterior confirma que el bookmark elegido sigue vigente y que la
+  restauracion sobre la misma D1 esta disponible, el propietario puede decidir
+  expresamente restaurar esa base al punto elegido. La restauracion es destructiva:
+  reemplaza el estado actual por el estado del bookmark y puede descartar todas las
+  escrituras posteriores; mantener la pausa hasta completar y verificar la recuperacion.
+  No asumir que el bookmark visto el 2026-12-20 seguira vigente cuando se necesite.
+  La retencion depende del plan (7 dias Free / 30 dias Paid segun documentacion); el
+  plan de esta cuenta no se confirmo. La exportacion SQL sigue siendo una copia de
+  respaldo adicional, no una demostracion de restaurabilidad. Bajo la decision #482
+  no crear otra D1, no borrar una base para hacer sitio y no cambiar el binding.
+  La ruta identificada no ha sido ensayada: no afirmar que el rollback fue probado ni
+  que F-04 esta cerrado. Si la restauracion in-place deja de estar disponible o no se
+  puede verificar, detenerse con la mesa pausada y solicitar una decision expresa
+  del propietario.
 - Migracion bien hecha pero merge pospuesto: la mesa sigue usable con 1.3.0 sobre la base
   migrada (Grok todavia recibe 401 hasta desplegar 1.4.0).
 - Falla despues del merge: se puede volver al worker 1.3.0 sobre la base migrada sin
