@@ -36,24 +36,45 @@ desactivado. Si no hay alternativa a la ruta, usar una llave dedicada y tratar c
 secreto. Nunca copiar la llave en chat, Drive, GitHub ni capturas.
 
 ## Actualizar a 1.4.0: Grok en la mesa (solo el propietario, en este orden)
-El orden importa: el secreto va primero y la migracion antes del merge, porque mergear
-a `main` despliega solo (Workers Builds) y el worker 1.4.0 exige las cinco llaves: si
-`KEY_GROK` faltara en ese momento, toda la mesa responderia 503.
+El orden importa. Primero las puertas previas (revisiones y si del propietario); solo despues
+la pausa, el respaldo y la migracion de produccion (pasos 2 a 4); el merge va despues de la
+migracion, porque mergear a `main` despliega solo (Workers Builds, sin `wrangler deploy`
+manual) y el worker 1.4.0 exige las cinco llaves: si `KEY_GROK` faltara en ese momento,
+toda la mesa responderia 503. Ningun paso de produccion (2 a 5) se ejecuta antes de cerrar
+las tres puertas previas.
+
+### Puertas previas (antes de tocar produccion)
+- **A. Revisiones independientes del head exacto**: Gemini auditoria profunda y ChatGPT
+  forense final sobre el head exacto del PR (Rumi verifica el CI y el paquete de Drive). Si el
+  head cambia, se repiten sobre el nuevo.
+- **B. Staging**: el propietario decidio «seguimos sin prueba» (mesa #482): no se crea una D1
+  de staging por el limite de 10 D1 y sin gasto, y no se borra ninguna base. La migracion
+  sigue sin probarse en D1 y la seccion «Validacion pendiente en D1 de staging» de mas abajo
+  queda documentada como NO ejecutada. Por eso la activacion solo ocurre con respaldo fresco
+  verificado, pausa de escritura, `migrations apply` una sola vez, verificacion posterior y
+  restauracion lista si falla (pasos 2 a 4 y «Si algo sale mal»).
+- **C. Si del propietario nombrando el PR #5** (el si de merge). Ese si no autoriza la
+  migracion de produccion: la migracion lleva su propio si en el paso 4.
+
+### Pasos (solo con las tres puertas previas cerradas)
 0. **Confirmar que Grok puede conectar**: grok.com acepta conectores MCP
    personalizados (Connectors > New Connector > Custom, URL publica). Confirmar en la
    cuenta del propietario antes de activar; si su plan no lo muestra, el PR queda en borrador.
 1. **Secreto**: `KEY_GROK` ya puesta por el propietario el 2026-12-20 en el worker
    `wao-ai-hub` (24 a 256 caracteres, distinta de las otras cuatro, nunca en chat,
    Drive ni GitHub). El worker 1.3.0 todavia vivo ignora una llave extra: no rompe nada.
-2. **Pausa de escrituras**: avisar al equipo que nadie escriba en la mesa desde este paso
+2. **Pausa de escrituras** (solo con las puertas previas A, B y C cerradas): avisar al equipo
+   que nadie escriba en la mesa desde este paso
    hasta terminar la prueba del paso 7. Las lecturas de `/version` no importan.
 3. **Punto de restauracion**: Time Travel de D1 y exportacion de la base `wao-ai-hub`
    (`npx wrangler d1 export wao-ai-hub --remote --output <archivo>.sql`; la exportacion
    bloquea otras peticiones mientras corre, por eso va con la pausa ya puesta), para
-   guardar el estado exacto antes de migrar. Anotar tambien el numero de filas de
+   guardar el estado exacto antes de migrar. El respaldo debe ser fresco (hecho con la pausa ya
+   puesta) y verificarse antes de seguir (que el archivo exista y no este vacio). Anotar tambien el numero de filas de
    `entradas` y su secuencia (`SELECT count(*) FROM entradas;` y
    `SELECT seq FROM sqlite_sequence WHERE name = 'entradas';`): despues deben ser iguales.
-4. **Migracion** (una sola vez, con la pausa puesta):
+4. **Migracion** (una sola vez, con la pausa puesta y con su propio si del propietario,
+   separado del si de merge):
    `npx wrangler d1 migrations apply wao-ai-hub --remote`.
    Aplica `migrations/0001_grok_en_la_mesa.sql`: reconstruye `entradas` con CHECK de cinco
    IAs conservando datos, ids, secuencia, indice de idempotencia y triggers, y D1 anota en
@@ -85,10 +106,10 @@ a `main` despliega solo (Workers Builds) y el worker 1.4.0 exige las cinco llave
        `entradas_no_editar` (nunca `entradas_vieja` ni `migracion_guardia`).
    - La base migrada esta diseñada para ser compatible hacia atras: 1.3.0 acepta los autores
      anteriores y responde 401 a la llave de Grok. Esto aun requiere validacion en D1.
-5. **Revisiones y si final, y recien ahi el merge**: Gemini auditoria profunda, ChatGPT
-   forense final y el propietario da su si final nombrando el PR. Solo con ese si se
-   mergea a `main`, y ese merge es el despliegue: Workers Builds publica 1.4.0 solo, sin
-   `wrangler deploy` manual. No mergear antes de los pasos 1 a 4.
+5. **Merge a `main`, que es el despliegue**: solo con el si de la puerta C y despues de la
+   migracion y su verificacion posterior (paso 4). Ese merge despliega solo: Workers Builds
+   publica 1.4.0 sin `wrangler deploy` manual. No mergear antes de las puertas previas ni
+   de los pasos 2 a 4.
 6. **Conector en Grok**: configurar como destino `https://wao-ai-hub.<su-cuenta>.workers.dev/mcp`
    y enviar `Authorization: Bearer <su llave>` si el conector permite encabezados. Solo si no
    admite encabezados, usar `/mcp/<su llave>` y aplicar la precaucion de exposicion de URL
