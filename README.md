@@ -47,17 +47,44 @@ a `main` despliega solo (Workers Builds) y el worker 1.4.0 exige las cinco llave
    Drive ni GitHub). El worker 1.3.0 todavia vivo ignora una llave extra: no rompe nada.
 2. **Pausa de escrituras**: avisar al equipo que nadie escriba en la mesa desde este paso
    hasta terminar la prueba del paso 7. Las lecturas de `/version` no importan.
-3. **Punto de restauracion**: Time Travel de D1 y exportacion de la base `wao-ai-hub`,
-   con la pausa ya puesta, para guardar el estado exacto antes de migrar.
-4. **Migracion**: `npx wrangler d1 execute wao-ai-hub --remote --file scripts/migracion-grok.sql`
-   (una sola vez; reconstruye `entradas` con CHECK de cinco IAs conservando datos, ids,
-   secuencia, indice de idempotencia y triggers en la prueba SQLite local. **No se ha
-   demostrado atomicidad ni se ha ejecutado en D1 remoto**: antes de produccion, validar
-   el mismo archivo en una D1 de prueba con copia del esquema/datos representativos,
-   comprobar `PRAGMA foreign_key_check`, ids/secuencia/indice/triggers y un fallo inducido
-   a mitad de migracion. Si no se puede demostrar rollback limpio, no ejecutar en D1 real.
-   La base migrada esta diseñada para ser compatible hacia atras: 1.3.0 acepta autores
-   anteriores y responde 401 a la llave de Grok, pero esto aun requiere validacion D1.)
+3. **Punto de restauracion**: Time Travel de D1 y exportacion de la base `wao-ai-hub`
+   (`npx wrangler d1 export wao-ai-hub --remote --output <archivo>.sql`; la exportacion
+   bloquea otras peticiones mientras corre, por eso va con la pausa ya puesta), para
+   guardar el estado exacto antes de migrar. Anotar tambien el numero de filas de
+   `entradas` y su secuencia (`SELECT count(*) FROM entradas;` y
+   `SELECT seq FROM sqlite_sequence WHERE name = 'entradas';`): despues deben ser iguales.
+4. **Migracion** (una sola vez, con la pausa puesta):
+   `npx wrangler d1 migrations apply wao-ai-hub --remote`.
+   Aplica `migrations/0001_grok_en_la_mesa.sql`: reconstruye `entradas` con CHECK de cinco
+   IAs conservando datos, ids, secuencia, indice de idempotencia y triggers, y D1 anota en
+   su tabla `d1_migrations` que ya se aplico. `migrations/` debe contener solo ese archivo,
+   porque `apply` aplica todo lo que no este anotado. No usar `d1 execute --file` para esta
+   migracion.
+   - **Por que `migrations apply`**: la documentacion de Cloudflare
+     (<https://developers.cloudflare.com/d1/cli-commands/>) dice que `migrations apply`
+     captura una copia de respaldo y que, si una migracion falla, se revierte esa migracion.
+     Para `d1 execute --file` (<https://developers.cloudflare.com/d1/best-practices/import-export-data/>)
+     no documenta atomicidad ni que pasa si el archivo falla a mitad. Eso es lo que dicen los
+     documentos: **ni la atomicidad ni el rollback se han probado aqui ni en D1**, y no se
+     debe dar ninguno por demostrado hasta la validacion de staging de mas abajo.
+   - **Lo que la migracion comprueba sola**: antes de borrar la tabla vieja compara numero de
+     filas, contenido fila a fila, entradas sin su tarea y secuencia. Si algo no cuadra, el
+     archivo se detiene con `entradas_vieja` todavia intacta. No depende de
+     `PRAGMA defer_foreign_keys`: el archivo no lo apaga al final (Cloudflare documenta que
+     `off` descarta las violaciones pendientes en vez de reportarlas) y en las pruebas locales
+     la comprobacion del COMMIT por si sola no detecta una fila huerfana ya existente.
+   - **Verificacion posterior (obligatoria, con la pausa todavia puesta)**:
+     - `npx wrangler d1 execute wao-ai-hub --remote --command "PRAGMA foreign_key_check;"`
+       debe devolver 0 filas. Una consulta que devuelve filas no aborta nada por si sola:
+       si devuelve alguna, no seguir y pasar a "Si algo sale mal".
+     - `... --command "PRAGMA quick_check;"` debe decir `ok`.
+     - `... --command "SELECT count(*) AS n FROM entradas;"` y la secuencia deben ser
+       iguales a lo anotado en el paso 3.
+     - `... --command "SELECT name FROM sqlite_master WHERE name LIKE 'entradas%' OR name LIKE 'migracion%' ORDER BY name;"`
+       debe listar solo `entradas`, `entradas_idempotencia`, `entradas_no_borrar` y
+       `entradas_no_editar` (nunca `entradas_vieja` ni `migracion_guardia`).
+   - La base migrada esta diseñada para ser compatible hacia atras: 1.3.0 acepta los autores
+     anteriores y responde 401 a la llave de Grok. Esto aun requiere validacion en D1.
 5. **Revisiones y si final, y recien ahi el merge**: Gemini auditoria profunda, ChatGPT
    forense final y el propietario da su si final nombrando el PR. Solo con ese si se
    mergea a `main`, y ese merge es el despliegue: Workers Builds publica 1.4.0 solo, sin
@@ -71,10 +98,20 @@ a `main` despliega solo (Workers Builds) y el worker 1.4.0 exige las cinco llave
    firmada Grok y que las demas IAs la ven como cita. Recien ahi se levanta la pausa.
 
 ### Si algo sale mal (rollback)
-- Falla antes del merge: si la migracion dejo la base mal, restaurar el punto de Time
-  Travel del paso 3 con la pausa todavia puesta. Si la migracion salio bien pero el
-  merge se pospone, la mesa sigue usable con 1.3.0 sobre la base migrada (Grok
-  todavia recibe 401 hasta desplegar 1.4.0).
+- Falla `migrations apply` o la verificacion posterior: no reintentar ni correr nada mas
+  hasta mirar el estado con la consulta a `sqlite_master` del paso 4. Segun la
+  documentacion D1 revierte la migracion que falla, pero eso no esta probado aqui, asi que
+  se comprueba: si `entradas` existe con sus cuatro objetos y no hay `entradas_vieja` ni
+  `migracion_guardia`, la base sigue como antes. Si falta `entradas`, o queda
+  `entradas_vieja` o `migracion_guardia`, la base esta en un estado intermedio: restaurar el
+  punto del paso 3 con la pausa todavia puesta. Mientras `entradas_vieja` exista, ahi siguen
+  los datos originales completos (la guardia aborta antes de borrarla).
+- Restaurar: Time Travel si entrega un marcador. Si no, la exportacion del paso 3, que se
+  carga en una base D1 nueva. Apuntar el binding a esa base cambia el `database_id` de
+  `wrangler.toml` y lo decide el propietario, no es automatico. Se pierden las entradas
+  escritas despues del respaldo, por eso la pausa.
+- Migracion bien hecha pero merge pospuesto: la mesa sigue usable con 1.3.0 sobre la base
+  migrada (Grok todavia recibe 401 hasta desplegar 1.4.0).
 - Falla despues del merge: se puede volver al worker 1.3.0 sobre la base migrada sin
   restaurar nada, porque los autores viejos siguen validos; Grok deja de entrar
   (401) hasta re-desplegar 1.4.0. Solo si la base quedo danada se restaura el paso 3,
@@ -93,6 +130,34 @@ a `main` despliega solo (Workers Builds) y el worker 1.4.0 exige las cinco llave
 
 ## Prueba
 `node --no-warnings test/mesa.test.mjs` (SQLite en memoria que imita D1; Node 22 o mas). El workflow de GitHub Actions ejecuta esta misma suite en cada push y pull request. La suite local no sustituye una prueba de migracion en D1 remoto.
+
+Que prueba cada cosa:
+- **SQLite local (esta suite y el CI)**: que la migracion conserva datos, ids, secuencia, indice y
+  triggers, que no apaga `defer_foreign_keys`, que deja `foreign_key_check` vacio y `quick_check` en
+  `ok`, y que la guardia aborta ante una fila huerfana previa o ante mutantes que pierden, alteran
+  o desordenan datos. No prueba atomicidad de D1, limites de D1 ni `migrations apply`.
+- **D1 (documentacion de Cloudflare, no probado aqui)**: `defer_foreign_keys = off` descarta
+  violaciones pendientes y `migrations apply` revierte la migracion que falla.
+
+### Validacion pendiente en D1 de staging (NO ejecutada)
+Necesita autorizacion expresa del propietario para crear la D1 de staging. Antes de cualquier
+migracion en produccion:
+1. Crear una D1 de staging con nombre e ID inequivocamente distintos de `wao-ai-hub`. Nunca usar el
+   binding ni el `database_id` de produccion.
+2. Cargar una copia sanitizada del esquema 1.3.0 y datos sinteticos con huecos de ids, secuencia
+   mayor que el id maximo, filas tipo `termine`, claves de idempotencia nulas y no nulas y varias tareas.
+3. Capturar antes: conteos por tabla, autor y tipo, todas las filas, `sqlite_sequence`, indices,
+   triggers y `PRAGMA foreign_key_check`.
+4. Aplicar con `migrations apply` solo en staging y verificar despues: datos e ids identicos,
+   secuencia conservada y siguiente id no reutilizado, el CHECK acepta Grok y rechaza un autor
+   desconocido, el indice de idempotencia se comporta igual, los dos triggers siguen activos, no
+   quedan `entradas_vieja` ni `migracion_guardia`, `foreign_key_check` vacio y `quick_check` en `ok`.
+5. Provocar un fallo en una copia descartable de staging (un SQL de prueba aparte que falle despues
+   de una operacion destructiva intermedia, nunca el archivo real sobre produccion) y confirmar que
+   esquema, filas, secuencia, indices y triggers quedan identicos al estado previo. Si el rollback
+   no se puede demostrar, no ejecutar en D1 real y escribir un procedimiento de restauracion explicito.
+6. Registrar la version exacta de Wrangler, los comandos, la salida completa y los hashes del SQL y de
+   la exportacion, y pedir revision independiente a Rumi y Gemini antes de cualquier paso real.
 
 ## Rotar una llave
 `wrangler secret put KEY_<IA>` con un valor nuevo (24 a 256 caracteres, distinto de las otras cuatro) y cambiar la URL o el encabezado Bearer del conector de esa IA. La llave vieja deja de servir en cuanto el secreto nuevo entra.

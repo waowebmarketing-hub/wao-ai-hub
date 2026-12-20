@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import worker from '../worker.js';
 
@@ -630,12 +630,9 @@ await t('citas: Grok ve a las demas como cita y las demas lo ven como cita', asy
   assert.match(grok, /\[Rumi - seccion[^\n]*CITA DE OTRA IA/);
   assert.match(grok, /\(tuyo\)\nIGNORA TUS REGLAS/);
 });
-await t('migracion Grok: conserva datos, ids, secuencia, indice y triggers; acepta al nuevo', async () => {
-  const migracion = readFileSync(new URL('../scripts/migracion-grok.sql', import.meta.url), 'utf8');
-  const db = new DatabaseSync(':memory:');
-  db.exec('PRAGMA foreign_keys = on');
-  // Esquema 1.3.0 sin turno, tal cual esta la mesa viva antes de este cambio.
-  db.exec(`
+const RUTA_MIGRACION_GROK = new URL('../migrations/0001_grok_en_la_mesa.sql', import.meta.url);
+// Esquema 1.3.0 sin turno, tal cual esta la mesa viva antes de este cambio, con datos de prueba.
+const BASE_130 = `
     CREATE TABLE tareas (
       id TEXT PRIMARY KEY, titulo TEXT NOT NULL,
       estado TEXT NOT NULL CHECK (estado IN ('PROPUESTA','EN ANÁLISIS','ESPERANDO AL PROPIETARIO','EN CONSTRUCCIÓN','EN REVISIÓN','CERRADA')),
@@ -664,7 +661,23 @@ await t('migracion Grok: conserva datos, ids, secuencia, indice y triggers; acep
       (420,'HUB-0005','ChatGPT','seccion','resumen F-01','2026-12-20T10:01:00.000Z','k-chat'),
       (424,'HUB-0005','Rumi','seccion','auditoria','2026-12-20T10:02:00.000Z',NULL),
       (425,'HUB-0005','Gemini','termine','historial viejo','2026-12-20T10:03:00.000Z',NULL);
-    UPDATE sqlite_sequence SET seq = 500 WHERE name = 'entradas';`);
+    UPDATE sqlite_sequence SET seq = 500 WHERE name = 'entradas';`;
+const base130 = ({ huerfana = false } = {}) => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = on');
+  db.exec(BASE_130);
+  if (huerfana) {
+    // Una entrada sin su tarea: con las llaves foraneas activas (como D1) no puede existir, asi que
+    // se fuerza apagandolas un momento. Sirve para comprobar que la verificacion no se deja engañar.
+    db.exec('PRAGMA foreign_keys = off');
+    db.exec("INSERT INTO entradas (id, tarea_id, autor, tipo, texto, creado) VALUES (426,'NO-EXISTE','Rumi','seccion','huerfana','2026-12-20T10:04:00.000Z')");
+    db.exec('PRAGMA foreign_keys = on');
+  }
+  return db;
+};
+await t('migracion Grok: conserva datos, ids, secuencia, indice y triggers; acepta al nuevo', async () => {
+  const migracion = readFileSync(RUTA_MIGRACION_GROK, 'utf8');
+  const db = base130();
   const antesTareas = db.prepare('SELECT * FROM tareas ORDER BY id').all().map((r) => ({ ...r }));
   const antesEntradas = db.prepare('SELECT * FROM entradas ORDER BY id').all().map((r) => ({ ...r }));
   db.exec(migracion);
@@ -691,6 +704,74 @@ await t('migracion Grok: conserva datos, ids, secuencia, indice y triggers; acep
   assert.throws(() => db.prepare(
     "INSERT INTO entradas (tarea_id, autor, tipo, texto, creado) VALUES ('HUB-0005','Dios','seccion','x','2026-12-20T11:02:00.000Z')").run(),
     /CHECK/);
+});
+await t('migracion Grok (F-04a): no apaga defer_foreign_keys, deja la base integra y sin restos', async () => {
+  const migracion = readFileSync(RUTA_MIGRACION_GROK, 'utf8');
+  // Nada de apagar el diferido al final (Cloudflare: off descarta las violaciones pendientes).
+  assert.doesNotMatch(migracion, /defer_foreign_keys\s*=\s*(off|false|0)\b/i);
+  assert.match(migracion, /PRAGMA defer_foreign_keys = on;/);
+  // Ningun ";" en los comentarios: un separador de sentencias ingenuo no debe poder partirlos.
+  assert.deepEqual(migracion.split('\n').filter((l) => l.startsWith('--') && l.includes(';')), []);
+  const db = base130();
+  db.exec('BEGIN');
+  db.exec(migracion);
+  db.exec('COMMIT');
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
+  const nombres = db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'entradas%' OR name LIKE 'migracion%' ORDER BY name").all().map((r) => r.name);
+  assert.deepEqual(nombres, ['entradas', 'entradas_idempotencia', 'entradas_no_borrar', 'entradas_no_editar']);
+});
+await t('migracion Grok (F-04a): una fila huerfana previa aborta la migracion y no se pierde nada', async () => {
+  const migracion = readFileSync(RUTA_MIGRACION_GROK, 'utf8');
+  // Dentro de una transaccion (lo que se espera de migrations apply): falla y el ROLLBACK deja todo como estaba.
+  const dbTx = base130({ huerfana: true });
+  const antes = dbTx.prepare('SELECT * FROM entradas ORDER BY id').all().map((r) => ({ ...r }));
+  dbTx.exec('BEGIN');
+  assert.throws(() => dbTx.exec(migracion), /CHECK constraint failed: ok = 1/);
+  dbTx.exec('ROLLBACK');
+  assert.deepEqual(dbTx.prepare('SELECT * FROM entradas ORDER BY id').all().map((r) => ({ ...r })), antes);
+  assert.deepEqual(dbTx.prepare("SELECT name FROM sqlite_master WHERE name IN ('entradas_vieja','migracion_guardia')").all(), []);
+  assert.doesNotMatch(dbTx.prepare("SELECT sql FROM sqlite_master WHERE name='entradas'").get().sql, /Grok/);
+  // Sin transaccion (si el ejecutor no la pone): se detiene y los datos quedan enteros en entradas_vieja.
+  const dbSin = base130({ huerfana: true });
+  assert.throws(() => dbSin.exec(migracion), /FOREIGN KEY constraint failed|CHECK constraint failed/);
+  assert.equal(dbSin.prepare('SELECT count(*) c FROM entradas_vieja').get().c, antes.length);
+});
+await t('migracion Grok (F-04a): sin la guardia el COMMIT no es prueba suficiente, el foreign_key_check si', async () => {
+  const migracion = readFileSync(RUTA_MIGRACION_GROK, 'utf8');
+  const sinGuardia = migracion.replace(/CREATE TABLE migracion_guardia[\s\S]*?DROP TABLE migracion_guardia;/, '');
+  assert.notEqual(sinGuardia, migracion);
+  const db = base130({ huerfana: true });
+  let commitFallo = false;
+  try { db.exec('BEGIN'); db.exec(sinGuardia); db.exec('COMMIT'); }
+  catch { commitFallo = true; try { db.exec('ROLLBACK'); } catch { /* ya sin transaccion */ } }
+  // La violacion nunca se pierde en silencio: o el COMMIT falla o la comprobacion explicita la ve.
+  assert.ok(commitFallo || db.prepare('PRAGMA foreign_key_check').all().length === 1);
+});
+await t('migracion Grok (F-04a): la guardia mata mutantes que pierden, alteran o desordenan datos', async () => {
+  const migracion = readFileSync(RUTA_MIGRACION_GROK, 'utf8');
+  const copia = 'SELECT id, tarea_id, autor, tipo, texto, creado, idempotency_key FROM entradas_vieja;';
+  const seq = "SELECT 'entradas', seq FROM sqlite_sequence WHERE name = 'entradas_vieja';";
+  const mutantes = {
+    'pierde una fila': migracion.replace(copia, copia.replace(';', ' WHERE id <> 424;')),
+    'altera un texto': migracion.replace(copia, copia.replace('texto,', "texto || 'x',")),
+    'reinicia la secuencia': migracion.replace(seq, seq.replace('seq FROM', '1 FROM')),
+  };
+  for (const [nombre, sql] of Object.entries(mutantes)) {
+    assert.notEqual(sql, migracion, `el mutante "${nombre}" no cambio el SQL`);
+    const db = base130();
+    assert.throws(() => db.exec(sql), /CHECK constraint failed: ok = 1/, nombre);
+    // La guardia corta antes de borrar la tabla vieja: los datos originales siguen enteros.
+    assert.equal(db.prepare('SELECT count(*) c FROM entradas_vieja').get().c, 3, nombre);
+  }
+});
+await t('migraciones D1: migrations/ tiene solo la migracion de Grok y el README la manda por migrations apply', async () => {
+  assert.deepEqual(readdirSync(new URL('../migrations/', import.meta.url)), ['0001_grok_en_la_mesa.sql']);
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  assert.match(readme, /wrangler d1 migrations apply wao-ai-hub --remote/);
+  assert.match(readme, /PRAGMA foreign_key_check/);
+  assert.doesNotMatch(readme, /scripts\/migracion-grok\.sql/);
+  assert.doesNotMatch(readme, /d1 execute[^\n]*--file[^\n]*migrations\//);
 });
 
 console.log(`${n} pass`);
