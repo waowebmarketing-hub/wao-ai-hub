@@ -64,27 +64,25 @@ las tres puertas previas.
 1. **Secreto**: `KEY_GROK` ya puesta por el propietario el 2026-12-20 en el worker
    `wao-ai-hub` (24 a 256 caracteres, distinta de las otras cuatro, nunca en chat,
    Drive ni GitHub). El worker 1.3.0 todavia vivo ignora una llave extra: no rompe nada.
-2. **Pausa de escrituras** (solo con las puertas previas A, B y C cerradas): avisar al equipo
-   que nadie escriba en la mesa desde este paso
-   hasta terminar la prueba del paso 7. Las lecturas de `/version` no importan.
-3. **Punto de restauracion y preflight de recuperacion**: antes de pausar o migrar,
-   comprobar en la cuenta y en la base de produccion que Time Travel esta habilitado,
-   que el punto de recuperacion requerido sigue dentro de su ventana de retencion y que
-   el procedimiento de restauracion disponible puede recuperar esta base de forma
-   compatible con el mismo binding. No asumir que existe restauracion in-place ni que
-   una exportacion se puede cargar en otra base. Si no se puede demostrar una ruta
-   ejecutable de recuperacion sin crear otra D1, **detener el procedimiento: no migrar**.
-   La decision #482 sigue vigente: no crear staging, no borrar D1 y no cambiar el limite
-   para abrir cupo.
-   
-   Con la ruta de recuperacion verificada, hacer una exportacion fresca de
-   `wao-ai-hub` (`npx wrangler d1 export wao-ai-hub --remote --output <archivo>.sql`;
-   la exportacion bloquea otras peticiones mientras corre, por eso va con la pausa ya
-   puesta). Verificar que el archivo existe, no esta vacio y puede leerse. Capturar
-   tambien, antes de migrar, el conteo y secuencia de `entradas`, el listado completo
-   de objetos relacionados en `sqlite_master`, el estado de `d1_migrations` y una
-   copia/hash verificable de las filas exportadas. Estos datos son la linea base para
-   comparar el estado posterior; un conteo aislado no basta.
+2. **Preflight de recuperacion (antes de pausar)**: comprobar en la cuenta y en la
+   base de produccion que Time Travel esta habilitado, que el punto de recuperacion
+   requerido sigue dentro de su ventana de retencion y que el procedimiento disponible
+   puede recuperar esta base de forma compatible con el mismo binding. No asumir que
+   existe restauracion in-place ni que una exportacion se puede cargar en otra base.
+   Si no se puede demostrar una ruta ejecutable de recuperacion sin crear otra D1,
+   **detener el procedimiento: no pausar ni migrar**. La decision #482 sigue vigente:
+   no crear staging, no borrar D1 y no cambiar el limite para abrir cupo.
+3. **Pausa y respaldo** (solo con las puertas previas A/B/C cerradas y el preflight
+   aprobado): avisar al equipo que nadie escriba en la mesa desde este paso hasta
+   terminar la prueba del paso 7. Las lecturas de `/version` no importan. Con la pausa
+   puesta, hacer una exportacion fresca de `wao-ai-hub`
+   (`npx wrangler d1 export wao-ai-hub --remote --output <archivo>.sql`; la exportacion
+   bloquea otras peticiones mientras corre). Verificar que el archivo existe, no esta
+   vacio y puede leerse. Capturar tambien, antes de migrar, el conteo y secuencia de
+   `entradas`, el listado completo de objetos relacionados en `sqlite_master`, el
+   estado de `d1_migrations` y una copia/hash verificable de las filas exportadas.
+   Estos datos son la linea base para comparar el estado posterior; un conteo aislado
+   no basta.
 4. **Migracion** (una sola vez, con la pausa puesta y con su propio si del propietario,
    separado del si de merge):
    `npx wrangler d1 migrations apply wao-ai-hub --remote`.
