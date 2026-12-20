@@ -15,7 +15,7 @@
 -- ejecutable para esta D1 sin crear otra base, el propietario ordena la pausa de
 -- escrituras, captura y verifica el respaldo/linea base y da un SI separado y expreso
 -- para ejecutar ESTA migracion. Despues se hacen todas las verificaciones posteriores
--- con la pausa activa; solo entonces puede ocurrir el merge (que despliega por Workers
+-- con la pausa activa, solo entonces puede ocurrir el merge (que despliega por Workers
 -- Builds). El si de merge no autoriza la migracion y el si de migracion no autoriza
 -- el merge. Decision #482 vigente: no staging, no borrar D1, no abrir cupo.
 -- Si falla apply o una comprobacion posterior, no inferir que la base sigue en 1.3.0
