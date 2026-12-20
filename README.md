@@ -44,9 +44,16 @@ toda la mesa responderia 503. Ningun paso de produccion (2 a 5) se ejecuta antes
 las tres puertas previas.
 
 ### Puertas previas (antes de tocar produccion)
-- **A. Revisiones independientes del head exacto**: Gemini auditoria profunda y ChatGPT
-  forense final sobre el head exacto del PR (Rumi verifica el CI y el paquete de Drive). Si el
-  head cambia, se repiten sobre el nuevo.
+- **A. Revisiones independientes del codigo y del head vigente**: por decision expresa
+  del propietario, para este PR #5 la Puerta A se satisface con la revision directa de codigo,
+  SQL y pruebas de Rumi sobre el head `76f94f9377d6a1a0fdb3ccfc99df44bf433282a4`,
+  mas la auditoria forense directa de ChatGPT sobre el head vigente
+  `7164936b029f4bf642595a861061ce4860204b37`. La comparacion GitHub entre ambos heads
+  confirma que los siete commits posteriores solo modifican README.md y comentarios SQL;
+  no cambian logica ejecutable de Worker, schema, pruebas ni sentencias ejecutables de la
+  migracion. Si cambia cualquier codigo runtime, schema, pruebas o sentencia SQL ejecutable,
+  ambos revisores deben inspeccionar el nuevo head antes de considerar A satisfecha.
+  Gemini queda como auditor consultivo, no como requisito bloqueante de esta Puerta A.
 - **B. Staging**: el propietario decidio «seguimos sin prueba» (mesa #482): no se crea una D1
   de staging por el limite de 10 D1 y sin gasto, y no se borra ninguna base. La migracion
   sigue sin probarse en D1 y la seccion «Validacion pendiente en D1 de staging» de mas abajo
