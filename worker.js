@@ -55,8 +55,8 @@ function llaveDe(request, segmento) {
   if (segmento) {
     try { llave = decodeURIComponent(segmento); } catch { return null; }
   } else {
-    const m = (request.headers.get('authorization') || '').match(/^Bearer (.+)$/i);
-    llave = m ? m[1] : null;
+    const m = (request.headers.get('authorization') || '').match(/^Bearer\s+(.+?)\s*$/i);
+    llave = m ? m[1].trim() : null;
   }
   return llave && llave.length <= MAX_LLAVE ? llave : null;
 }
