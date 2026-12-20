@@ -2,7 +2,8 @@ name = "wao-ai-hub"
 main = "worker.js"
 compatibility_date = "2025-01-01"
 
-# Sin registros de acceso: la llave de cada IA puede ir en la URL.
+# Desactiva observability del Worker; no garantiza que WAF/proxies externos no registren URLs.
+# Preferir Authorization: Bearer; usar llave en ruta solo por compatibilidad.
 [observability]
 enabled = false
 
