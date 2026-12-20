@@ -50,9 +50,10 @@ las tres puertas previas.
 - **B. Staging**: el propietario decidio «seguimos sin prueba» (mesa #482): no se crea una D1
   de staging por el limite de 10 D1 y sin gasto, y no se borra ninguna base. La migracion
   sigue sin probarse en D1 y la seccion «Validacion pendiente en D1 de staging» de mas abajo
-  queda documentada como NO ejecutada. Por eso la activacion solo ocurre con respaldo fresco
-  verificado, pausa de escritura, `migrations apply` una sola vez, verificacion posterior y
-  restauracion lista si falla (pasos 2 a 4 y «Si algo sale mal»).
+  queda documentada como NO ejecutada. La activacion solo puede considerarse si existe
+  una ruta de recuperacion ejecutable y comprobada para la D1 actual, ademas de respaldo
+  fresco verificado, pausa de escritura, `migrations apply` una sola vez y verificacion
+  posterior. Si esa ruta no puede demostrarse, no se ejecuta la migracion.
 - **C. Si del propietario nombrando el PR #5** (el si de merge). Ese si no autoriza la
   migracion de produccion: la migracion lleva su propio si en el paso 4.
 
